@@ -825,6 +825,26 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
           value: 'true'
         }
         {
+          name: 'HINDSIGHT_API_AUDIT_LOG_RETENTION_DAYS'
+          value: '14'
+        }
+        {
+          name: 'HINDSIGHT_API_OPERATION_RETENTION_DAYS'
+          value: '14'
+        }
+        {
+          name: 'HINDSIGHT_API_MENTAL_MODEL_HISTORY_MAX_ENTRIES'
+          value: '5'
+        }
+        {
+          name: 'HINDSIGHT_API_VECTOR_INDEX_MIN_ROWS'
+          value: '5000'
+        }
+        {
+          name: 'HINDSIGHT_API_ANN_MAX_SCAN_TUPLES'
+          value: '1500'
+        }
+        {
           name: 'HINDSIGHT_API_CONSOLIDATION_LLM_TIMEOUT'
           value: '1200'
         }
