@@ -11,8 +11,8 @@ map $upstream_status $stencil_status {
 
 # The trace ID of a W3C traceparent. Hindsight 1.4.1 does not send one yet.
 map $http_traceparent $trace_id {
-    default                             "";
-    "~^[0-9a-f]{2}-([0-9a-f]{32})-"     $1;
+    default                                                                        "";
+    "~^(?!ff)[0-9a-f]{2}-(?!0{32})([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}(-|$)"    $1;
 }
 
 map $provider $severity {

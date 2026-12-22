@@ -8,10 +8,15 @@ import urllib.request
 
 URL = "http://127.0.0.1:8889"
 FALLS_BACK = [401, 402, 403, 404, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530]
+TRACE = {
+    "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+    "tracestate": "vendor=value",
+    "baggage": "bank=secret",
+}
 QUESTIONS = {"q": {"type": "choice", "instructions": {"task": "pick", "item": "é"}, "criteria": {"a": None}}}
 
 
-def ask(stencil, typesafe, padding="", path="/v1/systemone"):
+def ask(stencil, typesafe, padding="", path="/v1/systemone", trace=TRACE):
     body = {
         "model": "jev-latest",
         "state": {"stencil": stencil, "typesafe": typesafe, "padding": padding},
@@ -24,9 +29,7 @@ def ask(stencil, typesafe, padding="", path="/v1/systemone"):
             "Authorization": "Bearer stencil-key",
             "Content-Type": "application/json",
             "User-Agent": "hindsight/test",
-            "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-            "tracestate": "vendor=value",
-            "baggage": "bank=secret",
+            **trace,
         },
     )
     try:
@@ -85,6 +88,19 @@ class ProxyTest(unittest.TestCase):
                 status, raw, _ = ask(429, refusal)
                 self.assertEqual(status, 503)
                 self.assertEqual(json.loads(raw)["error"]["upstream_status"], f"429 : {refusal}")
+
+    def test_requests_without_a_usable_trace_id(self):
+        # run.sh expects these four to log an empty trace_id. The first is what
+        # Hindsight sends today.
+        for traceparent in (
+            None,
+            "junk",
+            "00-00000000000000000000000000000000-0000000000000000-00",
+            "00-0af7651916cd43dd8448eb211c80319c-short",
+        ):
+            with self.subTest(traceparent=traceparent):
+                trace = {"traceparent": traceparent} if traceparent else {}
+                self.assert_answered_by("stencil", 200, ask(200, 500, trace=trace))
 
     def test_other_paths_are_not_proxied(self):
         self.assertEqual(ask(200, 200, path="/v1/models")[0], 404)

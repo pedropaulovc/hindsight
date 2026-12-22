@@ -1129,14 +1129,14 @@ resource decisionFallbackAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-0
           query: format('''
 AppServiceConsoleLogs
 | where _ResourceId =~ '{0}'
-| where TimeGenerated > ago(1h)
+| where ResultDescription has 'decision_proxy'
 | extend call = parse_json(ResultDescription)
 | where tostring(call.logger) == 'decision_proxy'
 | extend StencilStatus = toint(extract(@'^(\d+)', 1, tostring(call.upstream_status)))
 | extend Refused = StencilStatus in (401, 402, 403)
 | extend FellBack = tostring(call.provider) != 'stencil' and not(Refused)
-| summarize Calls = count(), Refusals = countif(Refused), Fallbacks = countif(FellBack) by Period = bin(TimeGenerated, 5m)
-| summarize Refusals = sum(Refusals), Fallbacks = sum(Fallbacks), BadPeriods = countif(Fallbacks * 2 > Calls)
+| summarize Calls = count(), Refusals = countif(Refused), Fallbacks = countif(FellBack) by _ResourceId, Period = bin(TimeGenerated, 5m)
+| summarize Refusals = sum(Refusals), Fallbacks = sum(Fallbacks), BadPeriods = countif(Fallbacks * 2 > Calls - Refusals) by _ResourceId
 | extend Reason = pack_array(
     iff(Refusals > 3, 'Stencil refuses the key or plan', ''),
     iff(Fallbacks >= 10 and BadPeriods >= 3, 'Most calls keep falling back', ''))
@@ -1155,6 +1155,7 @@ AppServiceConsoleLogs
           ]
           operator: 'GreaterThan'
           threshold: 0
+          resourceIdColumn: '_ResourceId'
         }
       ]
     }
@@ -1308,3 +1309,4 @@ output rateLimitActionGroupId string = rateLimitActionGroup.id
 output llmRateLimitAlertId string = llmRateLimitAlert.id
 output llmGenericErrorAlertId string = llmGenericErrorAlert.id
 output hindsightAppModelErrorAlertId string = hindsightAppModelErrorAlert.id
+output decisionFallbackAlertId string = decisionFallbackAlert.id

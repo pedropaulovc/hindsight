@@ -13,8 +13,6 @@ readonly proxy="decision-proxy-live-$$"
 trap 'docker rm -f "$proxy" >/dev/null 2>&1 || true' EXIT
 
 docker build --quiet --tag "$image" "${tests_dir}/../../decision-proxy" >/dev/null
-# Names only: docker reads the values from this environment.
-docker run --detach --name "$proxy" --env TYPESAFE_API_KEY "$image" >/dev/null
 
 expect() {
   if grep --quiet --extended-regexp "$2" <<<"$messages"; then
@@ -30,14 +28,24 @@ expect() {
 # tested: wait for the reset if it is near and ask again, or fail and say when.
 for attempt in 1 2 3; do
   result=0
+  # A new proxy each time, so its log holds this attempt only. Names only for the
+  # keys: docker reads the values from this environment.
+  docker rm -f "$proxy" >/dev/null 2>&1 || true
+  docker run --detach --name "$proxy" --env TYPESAFE_API_KEY "$image" >/dev/null
   docker run --rm --network "container:${proxy}" --env STENCIL_API_KEY \
     --volume "${tests_dir}:/tests:ro" python:3.13-alpine sh -c '
-      for _ in $(seq 50); do nc -z 127.0.0.1 8889 && break; sleep 0.1; done
-      python /tests/live.py' || result=1
+      for _ in $(seq 100); do nc -z 127.0.0.1 8889 && exec python /tests/live.py; sleep 0.1; done
+      echo "The proxy never came up" >&2
+      exit 1' || result=1
 
-  # The proxy's own account of who answered this attempt's two calls.
-  messages="$(docker logs "$proxy" 2>/dev/null \
-    | jq --raw-input --raw-output 'fromjson? | "\(.message) (\(.total_seconds) s)"' | tail -n 2)"
+  # The proxy's own account of who answered.
+  messages="$(docker logs "$proxy" 2>/dev/null | jq --raw-input --raw-output \
+    'fromjson? | objects | select(.logger == "decision_proxy") | "\(.message) (\(.total_seconds) s)"')"
+  if [[ -z "$messages" ]]; then
+    printf 'FAIL  The proxy logged no request. Its output:\n'
+    docker logs "$proxy" 2>&1 | tail -n 20
+    exit 1
+  fi
   printf '%s\n' "$messages"
   if ! grep --quiet '^stencil failed with 429' <<<"$messages"; then
     break

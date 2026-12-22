@@ -58,9 +58,12 @@ fi
 logs="$(grep '^{' <<<"$all_logs")"
 # Every line is JSON, and only a plain Stencil answer is below WARNING.
 jq --exit-status --slurp '
-  length > 30 and all(.[];
+  length > 30
+  and (group_by(.trace_id) | map([.[0].trace_id, length > 4]))
+    == [["", false], ["0af7651916cd43dd8448eb211c80319c", true]]
+  and (map(select(.trace_id == "")) | length) == 4
+  and all(.[];
     .logger == "decision_proxy"
-    and .trace_id == "0af7651916cd43dd8448eb211c80319c"
     and .severity == (if .provider == "stencil" then "INFO" else "WARNING" end)
     and (.upstream_status | contains(" : ")) == (.provider != "stencil")
     and .stencil_retry_after == (if .upstream_status | startswith("429") then "214" else "" end))' <<<"$logs" >/dev/null
