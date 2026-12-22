@@ -49,6 +49,8 @@ A steady `stencil failed with 401` (or 402, 403) means the Stencil key or plan n
 
 `tests/decision-proxy/run.sh` builds the image and runs it against mock providers. It needs Docker, OpenSSL and `jq`.
 
+`tests/decision-proxy/live.sh` asks the real providers two small requests, the second with a made-up Stencil key to force the fallback. Pull requests that change the proxy run it with the `STENCIL_API_KEY` and `TYPESAFE_API_KEY` secrets of the `provider-test` environment; forks and Dependabot never do.
+
 `main` deployments publish the image as `ghcr.io/pedropaulovc/hindsight-decision-proxy`, tagged with the git tree hash of `decision-proxy/`. App Service pulls it anonymously, so the package must be public; GitHub creates it private, and the workflow stops before touching Azure until that is changed once.
 
 To go back to the plain container, revert the change that introduced the proxy. In an emergency, `az webapp config appsettings set` can point `HINDSIGHT_API_DECISION_MODEL_BASE_URL` straight at `https://cloud.stencil.so`.
