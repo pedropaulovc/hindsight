@@ -43,6 +43,8 @@ for attempt in 1 2 3; do
     break
   fi
   printf 'Attempt %s: Stencil is throttling this account.\n' "$attempt"
+  docker run --rm --env STENCIL_API_KEY --volume "${tests_dir}:/tests:ro" \
+    python:3.13-alpine python /tests/why_throttled.py || true
   if ((attempt < 3)); then
     sleep 65
   fi
