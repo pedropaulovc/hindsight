@@ -16,14 +16,6 @@ docker build --quiet --tag "$image" "${tests_dir}/../../decision-proxy" >/dev/nu
 # Names only: docker reads the values from this environment.
 docker run --detach --name "$proxy" --env TYPESAFE_API_KEY "$image" >/dev/null
 
-result=0
-docker run --rm --network "container:${proxy}" --env STENCIL_API_KEY \
-  --volume "${tests_dir}:/tests:ro" python:3.13-alpine sh -c '
-    for _ in $(seq 50); do nc -z 127.0.0.1 8889 && break; sleep 0.1; done
-    python /tests/live.py' || result=1
-
-# The proxy's own account of who answered.
-messages="$(docker logs "$proxy" 2>/dev/null | grep '^{' | jq --raw-output '"\(.message) (\(.total_seconds) s)"')"
 expect() {
   if grep --quiet --extended-regexp "$2" <<<"$messages"; then
     printf 'PASS  %s\n' "$1"
@@ -32,7 +24,30 @@ expect() {
   printf 'FAIL  %s\n' "$1"
   result=1
 }
+
+# Stencil's per-minute limit covers the whole account, so production traffic can
+# throttle the first call. Then nothing about Stencil's answer was tested: wait for
+# the next minute and ask again.
+for attempt in 1 2 3; do
+  result=0
+  docker run --rm --network "container:${proxy}" --env STENCIL_API_KEY \
+    --volume "${tests_dir}:/tests:ro" python:3.13-alpine sh -c '
+      for _ in $(seq 50); do nc -z 127.0.0.1 8889 && break; sleep 0.1; done
+      python /tests/live.py' || result=1
+
+  # The proxy's own account of who answered this attempt's two calls.
+  messages="$(docker logs "$proxy" 2>/dev/null \
+    | jq --raw-input --raw-output 'fromjson? | "\(.message) (\(.total_seconds) s)"' | tail -n 2)"
+  printf '%s\n' "$messages"
+  if ! grep --quiet '^stencil failed with 429' <<<"$messages"; then
+    break
+  fi
+  printf 'Attempt %s: Stencil is throttling this account.\n' "$attempt"
+  if ((attempt < 3)); then
+    sleep 65
+  fi
+done
+
 expect 'Stencil answered its own key' '^stencil answered 200 '
 expect 'TypeSafe answered after Stencil refused the made-up key' '^stencil failed with 40[13], typesafe answered 200 '
-printf '%s\n' "$messages"
 exit "$result"
