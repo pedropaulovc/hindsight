@@ -4,7 +4,7 @@ This repository provisions the Hindsight API and its Azure dependencies.
 
 Generation uses Azure OpenAI `gpt-6-luna`, version `2026-09-22`, in `westus3`, through the Responses API with medium reasoning effort. The `GlobalStandard` deployment has 1,000 quota units (1,000,000 TPM and 1,000 RPM). Azure model versions are pinned in `infra/main-rg.bicep`; automatic upgrades are disabled.
 
-Decision-making and recall ranking use Jev through Stencil Cloud at [https://cloud.stencil.so](https://cloud.stencil.so) via Hindsight's System One decision-model client (`HINDSIGHT_API_DECISION_MODEL_PROVIDER=typesafe`, `HINDSIGHT_API_DECISION_MODEL_BASE_URL=https://cloud.stencil.so`, model alias `jev-latest`), covering recall ranking, consolidation triage, reflect orchestration, and mental-model page refreshes, with recall candidate pruning explicitly disabled (`HINDSIGHT_API_RECALL_DECISION_MODEL_PRUNE=false`). The alias follows the endpoint's latest Jev release rather than pinning a model version. The API key is supplied through `HINDSIGHT_API_DECISION_MODEL_API_KEY`; there is no fallback reranker.
+Decision-making and recall ranking use Jev through Stencil Cloud at [https://cloud.stencil.so](https://cloud.stencil.so), falling back to TypeSafe through the [decision proxy](#decision-proxy) sidecar, via Hindsight's System One decision-model client (`HINDSIGHT_API_DECISION_MODEL_PROVIDER=typesafe`, `HINDSIGHT_API_DECISION_MODEL_BASE_URL=http://127.0.0.1:8889`, model alias `jev-latest`), covering recall ranking, consolidation triage, reflect orchestration, and mental-model page refreshes, with recall candidate pruning explicitly disabled (`HINDSIGHT_API_RECALL_DECISION_MODEL_PRUNE=false`). The alias follows the endpoint's latest Jev release rather than pinning a model version. The Stencil key is supplied through `HINDSIGHT_API_DECISION_MODEL_API_KEY`.
 
 PostgreSQL housekeeping and vector-index settings in `infra/main-rg.bicep` keep the database footprint bounded on `Standard_B1ms`: `HINDSIGHT_API_AUDIT_LOG_RETENTION_DAYS=14` and `HINDSIGHT_API_OPERATION_RETENTION_DAYS=14` prune old audit rows and completed operation payloads, `HINDSIGHT_API_MENTAL_MODEL_HISTORY_MAX_ENTRIES=5` caps per-model refresh history snapshots, `HINDSIGHT_API_VECTOR_INDEX_MIN_ROWS=5000` avoids creating partial HNSW indexes on small banks, and `HINDSIGHT_API_ANN_MAX_SCAN_TUPLES=1500` bounds resumed `pgvector` iterative scans.
 
@@ -18,6 +18,43 @@ GitHub Actions validates both Bicep entrypoints with `az bicep build --stdout` o
 
 Workflow runs serialize per Git ref, so PR checks and branch validation cannot displace a queued production deployment.
 
+## Decision proxy
+
+`decision-proxy/` is a stock nginx image plus one configuration file. It runs as a [sidecar container](https://learn.microsoft.com/azure/app-service/overview-sidecar) of `app-hindsight-wu2`, listens on the app's loopback only, and forwards `POST /v1/systemone`:
+
+| Stencil's result | What Hindsight gets |
+| --- | --- |
+| Success | Stencil's answer |
+| 401, 402, 403, 404, 429, 5xx | TypeSafe's answer to the same request |
+| No connection within 2 s, or no answer within 10 s | TypeSafe's answer to the same request |
+| 400, 408, 413, 422 and anything else | Stencil's response, unchanged. Hindsight splits a request on `max_tokens_exceeded` and retries a 408 |
+
+When TypeSafe fails too, its response goes back and Hindsight's own retries start over at Stencil. A TypeSafe 401, 402 or 403 becomes a 503, because Hindsight would not retry it otherwise.
+
+Every request asks Stencil first, also while Stencil is throttling. There is no cooldown: a 429 costs one short round trip, and the proxy keeps no state.
+
+The two providers share the request and response format and the `jev-latest` alias for the text requests Hindsight sends. Images differ: Stencil does not take TypeSafe's image format, so `HINDSIGHT_API_DECISION_MODEL_VISION` has to stay off.
+
+The caller's `Authorization` header goes to Stencil only; the proxy replaces it with its own key for TypeSafe. It receives no other app setting. It logs one JSON line per request, without bodies or keys, at `INFO` when Stencil answers and `WARNING` otherwise. Those lines never trigger the model-error alert. To see how often, and why, requests fall back:
+
+```kusto
+AppServiceConsoleLogs
+| extend entry = parse_json(ResultDescription)
+| where entry.logger == 'decision_proxy'
+| summarize requests = count(), p95_seconds = percentile(todouble(entry.total_seconds), 95)
+    by tostring(entry.message), bin(TimeGenerated, 1h)
+```
+
+A steady `stencil failed with 401` (or 402, 403) means the Stencil key or plan needs attention while TypeSafe is billed for everything.
+
+`tests/decision-proxy/run.sh` builds the image and runs it against mock providers. It needs Docker, OpenSSL and `jq`.
+
+`tests/decision-proxy/live.sh` asks the real providers two small requests, the second with a made-up Stencil key to force the fallback. Pull requests that change the proxy run it with the `STENCIL_API_KEY` and `TYPESAFE_API_KEY` secrets of the `provider-test` environment; forks and Dependabot never do.
+
+`main` deployments publish the image as `ghcr.io/pedropaulovc/hindsight-decision-proxy`, tagged with the git tree hash of `decision-proxy/`. App Service pulls it anonymously, so the package must be public; GitHub creates it private, and the workflow stops before touching Azure until that is changed once.
+
+To go back to the plain container, revert the change that introduced the proxy, then delete the `main` and `decision-proxy` containers with `az webapp sitecontainers delete`: incremental deployments leave them behind. In an emergency, `az webapp config appsettings set` can point `HINDSIGHT_API_DECISION_MODEL_BASE_URL` straight at `https://cloud.stencil.so`.
+
 ## Deploy infrastructure
 
 The GitHub Actions deployment uses the `prod` environment. Configure its `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` secrets for workload identity, and these application secrets:
@@ -26,16 +63,18 @@ The GitHub Actions deployment uses the `prod` environment. Configure its `AZURE_
 | --- | --- |
 | `HINDSIGHT_API_KEY` | Authentication for Hindsight API clients |
 | `STENCIL_CLOUD_API_KEY` | Authentication for the Stencil Cloud Jev decision model |
+| `TYPESAFE_API_KEY` | Authentication for TypeSafe, the decision proxy's fallback |
 | `OTEL_RECEIVER_TOKEN` | Authentication for the private OTLP collector |
 | `POSTGRES_ADMIN_PASSWORD` | PostgreSQL administrator password |
 
-The workflow rejects an unset or empty `STENCIL_CLOUD_API_KEY` before deploying infrastructure. Both Bicep entrypoints require the secure `stencilCloudApiKey` parameter, alongside the existing secure application parameters. Never commit keys or populate parameter examples with real credentials.
+The workflow rejects an unset or empty `STENCIL_CLOUD_API_KEY` or `TYPESAFE_API_KEY` before deploying infrastructure. Both Bicep entrypoints require the secure `stencilCloudApiKey` and `typesafeApiKey` parameters, alongside the existing secure application parameters, and `decisionProxyImage`. Never commit keys or populate parameter examples with real credentials.
 
 For the initial subscription-scoped bootstrap, supply secrets through environment variables in a trusted shell with tracing disabled:
 
 ```bash
 : "${HINDSIGHT_API_KEY:?HINDSIGHT_API_KEY must be set}"
 : "${STENCIL_CLOUD_API_KEY:?STENCIL_CLOUD_API_KEY must be set}"
+: "${TYPESAFE_API_KEY:?TYPESAFE_API_KEY must be set}"
 : "${OTEL_RECEIVER_TOKEN:?OTEL_RECEIVER_TOKEN must be set}"
 : "${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD must be set}"
 az deployment sub create \
@@ -44,15 +83,17 @@ az deployment sub create \
   --parameters \
     hindsightApiKey="$HINDSIGHT_API_KEY" \
     stencilCloudApiKey="$STENCIL_CLOUD_API_KEY" \
+    typesafeApiKey="$TYPESAFE_API_KEY" \
+    decisionProxyImage="ghcr.io/pedropaulovc/hindsight-decision-proxy:$(git rev-parse HEAD:decision-proxy)" \
     otelReceiverToken="$OTEL_RECEIVER_TOKEN" \
     postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD"
 ```
 
-Routine deployments use `az deployment group create --resource-group rg-hindsight-wu2 --template-file infra/main-rg.bicep` with the same four secure parameters. The `decisionModelEndpoint` output identifies the external Stencil Cloud endpoint; no Azure reranker account or model deployment is provisioned.
+Routine deployments use `az deployment group create --resource-group rg-hindsight-wu2 --template-file infra/main-rg.bicep` with the same parameters. No Azure reranker account or model deployment is provisioned.
 
 Deployments are incremental. Removing the former Cohere account, deployment, and reranker-specific metric alerts from Bicep does **not** delete existing Azure resources. Those resources remain unused after the Jev cutover and can be retired separately; do not switch this deployment to complete mode or delete unrelated resources.
 
-Azure OpenAI metric alerts remain in place for HTTP 429 and other model errors. The general Hindsight application model-error alert covers Stencil Cloud Jev decision model errors, including exhausted HTTP 429 retries, reported in application logs. Azure OpenAI HTTP 429 and oversized embedding inputs remain excluded from this log alert; there is no decision-model-specific Azure metric alert.
+Azure OpenAI metric alerts remain in place for HTTP 429 and other model errors. The general Hindsight application model-error alert covers Jev decision model errors that Hindsight reports in application logs, including exhausted HTTP 429 retries: with the decision proxy, those are requests that neither provider answered. Azure OpenAI HTTP 429 and oversized embedding inputs remain excluded from this log alert; there is no decision-model-specific Azure metric alert.
 
 ## Open the Control Plane
 

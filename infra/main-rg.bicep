@@ -16,6 +16,13 @@ param hindsightApiKey string
 param stencilCloudApiKey string
 
 @secure()
+@description('TypeSafe API key the decision proxy uses when Stencil Cloud fails.')
+param typesafeApiKey string
+
+@description('Decision proxy image, built from decision-proxy/ and tagged with its git tree hash.')
+param decisionProxyImage string
+
+@secure()
 @description('Bearer token accepted by the private OTLP collector endpoint.')
 param otelReceiverToken string
 @description('Email address that receives Azure Monitor 429 alerts.')
@@ -102,6 +109,8 @@ param githubEnvironment string = 'prod'
 
 // Dependabot tracks the literal stock image on the Dockerfile's first line.
 var hindsightImage = trim(replace(first(split(loadTextContent('Dockerfile'), '\n')), 'FROM ', ''))
+// Sidecar-enabled apps ignore WEBSITES_PORT and take external traffic on 80 or 8080 only.
+var hindsightPort = '8080'
 var collectorImage = 'otel/opentelemetry-collector-contrib:0.132.0'
 var llmModelName = 'gpt-6-luna'
 var llmModelVersion = '2026-09-22'
@@ -109,7 +118,8 @@ var embeddingModelName = 'text-embedding-3-small'
 var embeddingModelVersion = '1'
 var llmBaseUrl = 'https://${llmAccountName}.openai.azure.com/openai/v1'
 var embeddingBaseUrl = 'https://${llmAccountName}.openai.azure.com/openai/deployments/${embeddingDeploymentName}?api-version=2024-10-21'
-var decisionModelBaseUrl = 'https://cloud.stencil.so'
+// Sidecar on the app's own loopback; see decision-proxy/default.conf.template.
+var decisionProxyPort = '8889'
 var collectorBaseUrl = 'https://${collectorAppName}.azurewebsites.net'
 var virtualNetworkName = 'vnet-hindsight-wu2'
 var appServiceSubnetName = 'snet-appservice'
@@ -761,10 +771,6 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
           value: 'false'
         }
         {
-          name: 'WEBSITES_PORT'
-          value: '8888'
-        }
-        {
           name: 'WEBSITES_CONTAINER_START_TIME_LIMIT'
           value: '1800'
         }
@@ -774,7 +780,7 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
         }
         {
           name: 'HINDSIGHT_API_PORT'
-          value: '8888'
+          value: hindsightPort
         }
         {
           name: 'HINDSIGHT_API_LOG_FORMAT'
@@ -878,11 +884,15 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
         }
         {
           name: 'HINDSIGHT_API_DECISION_MODEL_BASE_URL'
-          value: decisionModelBaseUrl
+          value: 'http://127.0.0.1:${decisionProxyPort}'
         }
         {
           name: 'HINDSIGHT_API_DECISION_MODEL_API_KEY'
           value: stencilCloudApiKey
+        }
+        {
+          name: 'DECISION_PROXY_TYPESAFE_API_KEY'
+          value: typesafeApiKey
         }
         {
           name: 'HINDSIGHT_API_DECISION_MODEL_MODEL'
@@ -935,7 +945,8 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
       ]
       ftpsState: 'Disabled'
       http20Enabled: true
-      linuxFxVersion: 'DOCKER|${hindsightImage}'
+      // The containers are the sitecontainers resources below.
+      linuxFxVersion: 'sitecontainers'
       minTlsVersion: '1.2'
     }
   }
@@ -943,6 +954,41 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
     application: 'hindsight'
     managedBy: 'bicep'
     purpose: 'api'
+  }
+}
+
+resource decisionProxyContainer 'Microsoft.Web/sites/sitecontainers@2025-03-01' = {
+  parent: hindsightApp
+  name: 'decision-proxy'
+  dependsOn: [
+    hindsightContainer
+  ]
+  properties: {
+    image: decisionProxyImage
+    isMain: false
+    targetPort: decisionProxyPort
+    authType: 'Anonymous'
+    // The proxy gets its one key and none of the app's other secrets.
+    inheritAppSettingsAndConnectionStrings: false
+    environmentVariables: [
+      {
+        name: 'TYPESAFE_API_KEY'
+        // The name of the app setting that holds the value.
+        value: 'DECISION_PROXY_TYPESAFE_API_KEY'
+      }
+    ]
+  }
+}
+
+resource hindsightContainer 'Microsoft.Web/sites/sitecontainers@2025-03-01' = {
+  parent: hindsightApp
+  name: 'main'
+  properties: {
+    image: hindsightImage
+    isMain: true
+    targetPort: hindsightPort
+    authType: 'Anonymous'
+    inheritAppSettingsAndConnectionStrings: true
   }
 }
 
@@ -1001,7 +1047,7 @@ resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
   kind: 'LogAlert'
   properties: {
     displayName: 'Hindsight application model errors'
-    description: 'Alerts when the Hindsight API logs an Azure OpenAI LLM or embedding error, or a Stencil Cloud Jev decision model error including HTTP 429, excluding Azure OpenAI HTTP 429 and the known oversized embedding input validation error.'
+    description: 'Alerts when the Hindsight API logs an Azure OpenAI LLM or embedding error, or a Jev decision model error (including HTTP 429) that neither Stencil Cloud nor TypeSafe could answer, excluding Azure OpenAI HTTP 429 and the known oversized embedding input validation error.'
     severity: 2
     enabled: true
     evaluationFrequency: 'PT5M'
@@ -1024,12 +1070,12 @@ AppServiceConsoleLogs
     Logger = tostring(payload.logger),
     Exception = tostring(payload.exception)
 | where Severity in~ ('ERROR', 'CRITICAL')
-| where Error has_any ('embedding', 'openai', 'typesafe', 'stencil', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
-    or Exception has_any ('embedding', 'openai', 'typesafe', 'stencil', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
+| where Error has_any ('embedding', 'openai', 'typesafe', 'stencil', 'systemone', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
+    or Exception has_any ('embedding', 'openai', 'typesafe', 'stencil', 'systemone', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
     or Logger has_any ('decision_model', 'decision_reranker')
 | where (Error !has '429' and (isempty(Exception) or Exception !has '429'))
-    or Error has_any ('typesafe', 'stencil', 'jev', 'decision_model')
-    or Exception has_any ('typesafe', 'stencil', 'jev', 'decision_model')
+    or Error has_any ('typesafe', 'stencil', 'systemone', 'jev', 'decision_model')
+    or Exception has_any ('typesafe', 'stencil', 'systemone', 'jev', 'decision_model')
     or Logger has_any ('decision_model', 'decision_reranker')
 | where not (
     (Error contains 'Failed to generate batch embeddings' or Exception contains 'Failed to generate batch embeddings')
@@ -1185,7 +1231,6 @@ output dataCollectionEndpointId string = dataCollectionEndpoint.id
 output dataCollectionEndpoint string = dataCollectionEndpointUrl
 output dataCollectionRuleImmutableId string = dataCollectionRuleImmutableId
 output llmEndpoint string = llmBaseUrl
-output decisionModelEndpoint string = decisionModelBaseUrl
 output embeddingEndpoint string = embeddingBaseUrl
 output postgresServerFqdn string = postgresServerFqdn
 output hindsightAppDiagnosticsId string = hindsightAppDiagnostics.id

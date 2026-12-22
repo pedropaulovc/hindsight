@@ -1,0 +1,112 @@
+# System One proxy for Hindsight: Stencil Cloud first, TypeSafe when Stencil fails.
+#
+# The caller's Authorization header (the Stencil key) goes to Stencil only.
+# TYPESAFE_API_KEY replaces it on the way to TypeSafe.
+
+# "429" when one provider was asked, "429 : 200" when both were.
+map $upstream_status $stencil_status {
+    default     "";
+    "~^(\d+)"   $1;
+}
+
+map $provider $severity {
+    default     WARNING;
+    stencil     INFO;
+}
+
+map $provider $summary {
+    stencil     "stencil answered $status";
+    typesafe    "stencil failed with $stencil_status, typesafe answered $status";
+    none        "stencil failed with $stencil_status, typesafe refused its key";
+}
+
+# WARNING at most: Hindsight logs its own ERROR once its retries run out, and
+# that is what the model-error alert counts.
+log_format decision escape=json
+    '{"severity":"$severity","logger":"decision_proxy","message":"$summary",'
+    '"timestamp":"$time_iso8601","provider":"$provider","status":$status,'
+    '"upstream_status":"$upstream_status","upstream_seconds":"$upstream_response_time",'
+    '"total_seconds":$request_time,"request_bytes":$request_length}';
+
+resolver ${NGINX_LOCAL_RESOLVERS} valid=30s ipv6=off;
+
+upstream stencil {
+    zone stencil 64k;
+    server cloud.stencil.so:443 resolve;
+    keepalive 24;
+    keepalive_timeout 30s;
+}
+
+upstream typesafe {
+    zone typesafe 64k;
+    server api.typesafe.ai:443 resolve;
+    keepalive 24;
+    keepalive_timeout 30s;
+}
+
+server {
+    # Containers of one App Service app share a network namespace.
+    listen 127.0.0.1:8889;
+    server_tokens off;
+    access_log /dev/stdout decision;
+
+    # Hindsight caps a request at 1.8 MB; keep it in memory so it can be sent twice.
+    client_max_body_size 32m;
+    client_body_buffer_size 2m;
+
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 3;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_next_upstream off;
+    proxy_intercept_errors on;
+    recursive_error_pages on;
+
+    # Connect, send and read at both providers add up to 54 s, under Hindsight's
+    # 60 s read timeout.
+    proxy_connect_timeout 2s;
+    proxy_send_timeout 5s;
+
+    # Response headers must fit the first buffer, and Cloudflare adds a lot of them.
+    proxy_buffer_size 16k;
+    proxy_buffers 8 16k;
+
+    location = /v1/systemone {
+        set $provider stencil;
+        proxy_pass https://stencil;
+        proxy_set_header Host cloud.stencil.so;
+        proxy_ssl_name cloud.stencil.so;
+        proxy_read_timeout 10s;
+
+        # Failures of Stencil or of the account there. 400, 413 and 422 are about the
+        # request itself and go back as they are: Hindsight splits a request on
+        # max_tokens_exceeded. nginx reports its own connection errors as 502 and
+        # timeouts as 504. 408 stays out because nginx drops the connection on one it
+        # intercepts; Hindsight retries it anyway. 52x and 530 are Cloudflare's, 529 is an overloaded model.
+        error_page 401 402 403 404 429 = @typesafe;
+        error_page 500 502 503 504 520 521 522 523 524 525 526 529 530 = @typesafe;
+    }
+
+    location @typesafe {
+        set $provider typesafe;
+        proxy_pass https://typesafe;
+        proxy_set_header Host api.typesafe.ai;
+        proxy_set_header Authorization "Bearer ${TYPESAFE_API_KEY}";
+        proxy_ssl_name api.typesafe.ai;
+        proxy_read_timeout 30s;
+
+        # Hindsight never retries these, but the next attempt may well reach Stencil.
+        error_page 401 402 403 = @refused;
+    }
+
+    location @refused {
+        set $provider none;
+        default_type application/json;
+        return 503 '{"error":{"message":"Stencil failed and TypeSafe refused the fallback key","upstream_status":"$upstream_status"}}';
+    }
+
+    location / {
+        access_log off;
+        return 404;
+    }
+}
