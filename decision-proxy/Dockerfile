@@ -1,4 +1,4 @@
-FROM nginx:1.30.9-alpine
+FROM nginx:1.31.0-alpine
 
 LABEL org.opencontainers.image.source=https://github.com/pedropaulovc/hindsight
 
