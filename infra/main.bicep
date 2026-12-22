@@ -43,6 +43,13 @@ param hindsightApiKey string
 param stencilCloudApiKey string
 
 @secure()
+@description('TypeSafe API key the decision proxy uses when Stencil Cloud fails.')
+param typesafeApiKey string
+
+@description('Decision proxy image, built from decision-proxy/ and tagged with its git tree hash.')
+param decisionProxyImage string
+
+@secure()
 @description('Bearer token accepted by the private OTLP collector endpoint.')
 param otelReceiverToken string
 @description('Email address that receives Azure Monitor 429 alerts.')
@@ -71,6 +78,8 @@ module hindsightResources 'main-rg.bicep' = {
     aiLocation: aiLocation
     hindsightApiKey: hindsightApiKey
     stencilCloudApiKey: stencilCloudApiKey
+    typesafeApiKey: typesafeApiKey
+    decisionProxyImage: decisionProxyImage
     apiHostname: apiHostname
     otelReceiverToken: otelReceiverToken
     rateLimitAlertEmail: rateLimitAlertEmail
@@ -99,7 +108,6 @@ output dataCollectionEndpointId string = hindsightResources.outputs.dataCollecti
 output dataCollectionEndpoint string = hindsightResources.outputs.dataCollectionEndpoint
 output dataCollectionRuleImmutableId string = hindsightResources.outputs.dataCollectionRuleImmutableId
 output llmEndpoint string = hindsightResources.outputs.llmEndpoint
-output decisionModelEndpoint string = hindsightResources.outputs.decisionModelEndpoint
 output embeddingEndpoint string = hindsightResources.outputs.embeddingEndpoint
 output postgresServerFqdn string = hindsightResources.outputs.postgresServerFqdn
 output hindsightAppDiagnosticsId string = hindsightResources.outputs.hindsightAppDiagnosticsId
