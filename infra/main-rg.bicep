@@ -957,7 +957,7 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
   }
 }
 
-resource decisionProxyContainer 'Microsoft.Web/sites/sitecontainers@2024-04-01' = {
+resource decisionProxyContainer 'Microsoft.Web/sites/sitecontainers@2025-03-01' = {
   parent: hindsightApp
   name: 'decision-proxy'
   properties: {
@@ -977,7 +977,7 @@ resource decisionProxyContainer 'Microsoft.Web/sites/sitecontainers@2024-04-01' 
   }
 }
 
-resource hindsightContainer 'Microsoft.Web/sites/sitecontainers@2024-04-01' = {
+resource hindsightContainer 'Microsoft.Web/sites/sitecontainers@2025-03-01' = {
   parent: hindsightApp
   name: 'hindsight'
   dependsOn: [
