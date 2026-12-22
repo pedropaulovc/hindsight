@@ -39,8 +39,8 @@ param apiHostname string = 'hindsight.vza.net'
 param hindsightApiKey string
 
 @secure()
-@description('TypeSafe API key used by the Jev decision model.')
-param typesafeApiKey string
+@description('Stencil Cloud API key used by the Jev decision model.')
+param stencilCloudApiKey string
 
 @secure()
 @description('Bearer token accepted by the private OTLP collector endpoint.')
@@ -70,7 +70,7 @@ module hindsightResources 'main-rg.bicep' = {
     location: location
     aiLocation: aiLocation
     hindsightApiKey: hindsightApiKey
-    typesafeApiKey: typesafeApiKey
+    stencilCloudApiKey: stencilCloudApiKey
     apiHostname: apiHostname
     otelReceiverToken: otelReceiverToken
     rateLimitAlertEmail: rateLimitAlertEmail

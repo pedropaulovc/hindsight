@@ -4,7 +4,7 @@ This repository provisions the Hindsight API and its Azure dependencies.
 
 Generation uses Azure OpenAI `gpt-6-luna`, version `2026-09-22`, in `westus3`, through the Responses API with medium reasoning effort. The `GlobalStandard` deployment has 1,000 quota units (1,000,000 TPM and 1,000 RPM). Azure model versions are pinned in `infra/main-rg.bicep`; automatic upgrades are disabled.
 
-Decision-making and recall ranking use TypeSafe Jev at [https://api.typesafe.ai](https://api.typesafe.ai) through the shared decision model (`HINDSIGHT_API_DECISION_MODEL_PROVIDER=typesafe`, model alias `jev-latest`), covering recall ranking, consolidation triage, reflect orchestration, and mental-model page refreshes, with recall candidate pruning explicitly disabled (`HINDSIGHT_API_RECALL_DECISION_MODEL_PRUNE=false`). The alias follows TypeSafe's latest Jev release rather than pinning a model version. The API key is supplied through `HINDSIGHT_API_DECISION_MODEL_API_KEY`; there is no fallback reranker.
+Decision-making and recall ranking use Jev through Stencil Cloud at [https://cloud.stencil.so](https://cloud.stencil.so) via Hindsight's System One decision-model client (`HINDSIGHT_API_DECISION_MODEL_PROVIDER=typesafe`, `HINDSIGHT_API_DECISION_MODEL_BASE_URL=https://cloud.stencil.so`, model alias `jev-latest`), covering recall ranking, consolidation triage, reflect orchestration, and mental-model page refreshes, with recall candidate pruning explicitly disabled (`HINDSIGHT_API_RECALL_DECISION_MODEL_PRUNE=false`). The alias follows the endpoint's latest Jev release rather than pinning a model version. The API key is supplied through `HINDSIGHT_API_DECISION_MODEL_API_KEY`; there is no fallback reranker.
 
 PostgreSQL housekeeping and vector-index settings in `infra/main-rg.bicep` keep the database footprint bounded on `Standard_B1ms`: `HINDSIGHT_API_AUDIT_LOG_RETENTION_DAYS=14` and `HINDSIGHT_API_OPERATION_RETENTION_DAYS=14` prune old audit rows and completed operation payloads, `HINDSIGHT_API_MENTAL_MODEL_HISTORY_MAX_ENTRIES=5` caps per-model refresh history snapshots, `HINDSIGHT_API_VECTOR_INDEX_MIN_ROWS=5000` avoids creating partial HNSW indexes on small banks, and `HINDSIGHT_API_ANN_MAX_SCAN_TUPLES=1500` bounds resumed `pgvector` iterative scans.
 
@@ -25,17 +25,17 @@ The GitHub Actions deployment uses the `prod` environment. Configure its `AZURE_
 | Secret | Purpose |
 | --- | --- |
 | `HINDSIGHT_API_KEY` | Authentication for Hindsight API clients |
-| `TYPESAFE_API_KEY` | Authentication for the TypeSafe Jev decision model |
+| `STENCIL_CLOUD_API_KEY` | Authentication for the Stencil Cloud Jev decision model |
 | `OTEL_RECEIVER_TOKEN` | Authentication for the private OTLP collector |
 | `POSTGRES_ADMIN_PASSWORD` | PostgreSQL administrator password |
 
-The workflow rejects an unset or empty `TYPESAFE_API_KEY` before deploying infrastructure. Both Bicep entrypoints require the secure `typesafeApiKey` parameter, alongside the existing secure application parameters. Never commit keys or populate parameter examples with real credentials.
+The workflow rejects an unset or empty `STENCIL_CLOUD_API_KEY` before deploying infrastructure. Both Bicep entrypoints require the secure `stencilCloudApiKey` parameter, alongside the existing secure application parameters. Never commit keys or populate parameter examples with real credentials.
 
 For the initial subscription-scoped bootstrap, supply secrets through environment variables in a trusted shell with tracing disabled:
 
 ```bash
 : "${HINDSIGHT_API_KEY:?HINDSIGHT_API_KEY must be set}"
-: "${TYPESAFE_API_KEY:?TYPESAFE_API_KEY must be set}"
+: "${STENCIL_CLOUD_API_KEY:?STENCIL_CLOUD_API_KEY must be set}"
 : "${OTEL_RECEIVER_TOKEN:?OTEL_RECEIVER_TOKEN must be set}"
 : "${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD must be set}"
 az deployment sub create \
@@ -43,16 +43,16 @@ az deployment sub create \
   --template-file infra/main.bicep \
   --parameters \
     hindsightApiKey="$HINDSIGHT_API_KEY" \
-    typesafeApiKey="$TYPESAFE_API_KEY" \
+    stencilCloudApiKey="$STENCIL_CLOUD_API_KEY" \
     otelReceiverToken="$OTEL_RECEIVER_TOKEN" \
     postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD"
 ```
 
-Routine deployments use `az deployment group create --resource-group rg-hindsight-wu2 --template-file infra/main-rg.bicep` with the same four secure parameters. The `decisionModelEndpoint` output identifies the external TypeSafe endpoint; no Azure reranker account or model deployment is provisioned.
+Routine deployments use `az deployment group create --resource-group rg-hindsight-wu2 --template-file infra/main-rg.bicep` with the same four secure parameters. The `decisionModelEndpoint` output identifies the external Stencil Cloud endpoint; no Azure reranker account or model deployment is provisioned.
 
 Deployments are incremental. Removing the former Cohere account, deployment, and reranker-specific metric alerts from Bicep does **not** delete existing Azure resources. Those resources remain unused after the Jev cutover and can be retired separately; do not switch this deployment to complete mode or delete unrelated resources.
 
-Azure OpenAI metric alerts remain in place for HTTP 429 and other model errors. The general Hindsight application model-error alert covers TypeSafe Jev decision model errors, including exhausted HTTP 429 retries, reported in application logs. Azure OpenAI HTTP 429 and oversized embedding inputs remain excluded from this log alert; there is no TypeSafe-specific Azure metric alert.
+Azure OpenAI metric alerts remain in place for HTTP 429 and other model errors. The general Hindsight application model-error alert covers Stencil Cloud Jev decision model errors, including exhausted HTTP 429 retries, reported in application logs. Azure OpenAI HTTP 429 and oversized embedding inputs remain excluded from this log alert; there is no decision-model-specific Azure metric alert.
 
 ## Open the Control Plane
 

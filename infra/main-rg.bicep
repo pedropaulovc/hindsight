@@ -12,8 +12,8 @@ param aiLocation string = 'westus3'
 param hindsightApiKey string
 
 @secure()
-@description('TypeSafe API key used by the Jev decision model.')
-param typesafeApiKey string
+@description('Stencil Cloud API key used by the Jev decision model.')
+param stencilCloudApiKey string
 
 @secure()
 @description('Bearer token accepted by the private OTLP collector endpoint.')
@@ -109,7 +109,7 @@ var embeddingModelName = 'text-embedding-3-small'
 var embeddingModelVersion = '1'
 var llmBaseUrl = 'https://${llmAccountName}.openai.azure.com/openai/v1'
 var embeddingBaseUrl = 'https://${llmAccountName}.openai.azure.com/openai/deployments/${embeddingDeploymentName}?api-version=2024-10-21'
-var decisionModelBaseUrl = 'https://api.typesafe.ai'
+var decisionModelBaseUrl = 'https://cloud.stencil.so'
 var collectorBaseUrl = 'https://${collectorAppName}.azurewebsites.net'
 var virtualNetworkName = 'vnet-hindsight-wu2'
 var appServiceSubnetName = 'snet-appservice'
@@ -877,8 +877,12 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
           value: 'typesafe'
         }
         {
+          name: 'HINDSIGHT_API_DECISION_MODEL_BASE_URL'
+          value: decisionModelBaseUrl
+        }
+        {
           name: 'HINDSIGHT_API_DECISION_MODEL_API_KEY'
-          value: typesafeApiKey
+          value: stencilCloudApiKey
         }
         {
           name: 'HINDSIGHT_API_DECISION_MODEL_MODEL'
@@ -997,7 +1001,7 @@ resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
   kind: 'LogAlert'
   properties: {
     displayName: 'Hindsight application model errors'
-    description: 'Alerts when the Hindsight API logs an Azure OpenAI LLM or embedding error, or a TypeSafe Jev decision model error including HTTP 429, excluding Azure OpenAI HTTP 429 and the known oversized embedding input validation error.'
+    description: 'Alerts when the Hindsight API logs an Azure OpenAI LLM or embedding error, or a Stencil Cloud Jev decision model error including HTTP 429, excluding Azure OpenAI HTTP 429 and the known oversized embedding input validation error.'
     severity: 2
     enabled: true
     evaluationFrequency: 'PT5M'
@@ -1020,12 +1024,12 @@ AppServiceConsoleLogs
     Logger = tostring(payload.logger),
     Exception = tostring(payload.exception)
 | where Severity in~ ('ERROR', 'CRITICAL')
-| where Error has_any ('embedding', 'openai', 'typesafe', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
-    or Exception has_any ('embedding', 'openai', 'typesafe', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
+| where Error has_any ('embedding', 'openai', 'typesafe', 'stencil', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
+    or Exception has_any ('embedding', 'openai', 'typesafe', 'stencil', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
     or Logger has_any ('decision_model', 'decision_reranker')
 | where (Error !has '429' and (isempty(Exception) or Exception !has '429'))
-    or Error has_any ('typesafe', 'jev', 'decision_model')
-    or Exception has_any ('typesafe', 'jev', 'decision_model')
+    or Error has_any ('typesafe', 'stencil', 'jev', 'decision_model')
+    or Exception has_any ('typesafe', 'stencil', 'jev', 'decision_model')
     or Logger has_any ('decision_model', 'decision_reranker')
 | where not (
     (Error contains 'Failed to generate batch embeddings' or Exception contains 'Failed to generate batch embeddings')
