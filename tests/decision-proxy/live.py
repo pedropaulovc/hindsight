@@ -44,7 +44,7 @@ def safe(text):
 
 def ask(key):
     request = urllib.request.Request(
-        "http://localhost:8889/v1/systemone",
+        "http://127.0.0.1:8889/v1/systemone",
         json.dumps(BODY).encode(),
         {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "hindsight/1.3.0"},
     )

@@ -6,7 +6,8 @@ set -euo pipefail
 : "${STENCIL_API_KEY:?STENCIL_API_KEY is missing or empty}"
 : "${TYPESAFE_API_KEY:?TYPESAFE_API_KEY is missing or empty}"
 
-readonly tests_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+tests_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly tests_dir
 readonly image='hindsight-decision-proxy:live'
 readonly proxy="decision-proxy-live-$$"
 trap 'docker rm -f "$proxy" >/dev/null 2>&1 || true' EXIT

@@ -4,7 +4,7 @@ This repository provisions the Hindsight API and its Azure dependencies.
 
 Generation uses Azure OpenAI `gpt-6-luna`, version `2026-09-22`, in `westus3`, through the Responses API with medium reasoning effort. The `GlobalStandard` deployment has 1,000 quota units (1,000,000 TPM and 1,000 RPM). Azure model versions are pinned in `infra/main-rg.bicep`; automatic upgrades are disabled.
 
-Decision-making and recall ranking use Jev through Stencil Cloud at [https://cloud.stencil.so](https://cloud.stencil.so), falling back to TypeSafe through the [decision proxy](#decision-proxy) sidecar, via Hindsight's System One decision-model client (`HINDSIGHT_API_DECISION_MODEL_PROVIDER=typesafe`, `HINDSIGHT_API_DECISION_MODEL_BASE_URL=http://localhost:8889`, model alias `jev-latest`), covering recall ranking, consolidation triage, reflect orchestration, and mental-model page refreshes, with recall candidate pruning explicitly disabled (`HINDSIGHT_API_RECALL_DECISION_MODEL_PRUNE=false`). The alias follows the endpoint's latest Jev release rather than pinning a model version. The Stencil key is supplied through `HINDSIGHT_API_DECISION_MODEL_API_KEY`.
+Decision-making and recall ranking use Jev through Stencil Cloud at [https://cloud.stencil.so](https://cloud.stencil.so), falling back to TypeSafe through the [decision proxy](#decision-proxy) sidecar, via Hindsight's System One decision-model client (`HINDSIGHT_API_DECISION_MODEL_PROVIDER=typesafe`, `HINDSIGHT_API_DECISION_MODEL_BASE_URL=http://127.0.0.1:8889`, model alias `jev-latest`), covering recall ranking, consolidation triage, reflect orchestration, and mental-model page refreshes, with recall candidate pruning explicitly disabled (`HINDSIGHT_API_RECALL_DECISION_MODEL_PRUNE=false`). The alias follows the endpoint's latest Jev release rather than pinning a model version. The Stencil key is supplied through `HINDSIGHT_API_DECISION_MODEL_API_KEY`.
 
 PostgreSQL housekeeping and vector-index settings in `infra/main-rg.bicep` keep the database footprint bounded on `Standard_B1ms`: `HINDSIGHT_API_AUDIT_LOG_RETENTION_DAYS=14` and `HINDSIGHT_API_OPERATION_RETENTION_DAYS=14` prune old audit rows and completed operation payloads, `HINDSIGHT_API_MENTAL_MODEL_HISTORY_MAX_ENTRIES=5` caps per-model refresh history snapshots, `HINDSIGHT_API_VECTOR_INDEX_MIN_ROWS=5000` avoids creating partial HNSW indexes on small banks, and `HINDSIGHT_API_ANN_MAX_SCAN_TUPLES=1500` bounds resumed `pgvector` iterative scans.
 
@@ -53,7 +53,7 @@ A steady `stencil failed with 401` (or 402, 403) means the Stencil key or plan n
 
 `main` deployments publish the image as `ghcr.io/pedropaulovc/hindsight-decision-proxy`, tagged with the git tree hash of `decision-proxy/`. App Service pulls it anonymously, so the package must be public; GitHub creates it private, and the workflow stops before touching Azure until that is changed once.
 
-To go back to the plain container, revert the change that introduced the proxy. In an emergency, `az webapp config appsettings set` can point `HINDSIGHT_API_DECISION_MODEL_BASE_URL` straight at `https://cloud.stencil.so`.
+To go back to the plain container, revert the change that introduced the proxy, then delete the `main` and `decision-proxy` containers with `az webapp sitecontainers delete`: incremental deployments leave them behind. In an emergency, `az webapp config appsettings set` can point `HINDSIGHT_API_DECISION_MODEL_BASE_URL` straight at `https://cloud.stencil.so`.
 
 ## Deploy infrastructure
 

@@ -6,7 +6,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-URL = "http://localhost:8889"
+URL = "http://127.0.0.1:8889"
 FALLS_BACK = [401, 402, 403, 404, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530]
 QUESTIONS = {"q": {"type": "choice", "instructions": {"task": "pick", "item": "é"}, "criteria": {"a": None}}}
 
@@ -38,6 +38,7 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(answer["authorization"], f"Bearer {provider}-key")
         self.assertEqual(answer["path"], "/v1/systemone")
         self.assertEqual(answer["user_agent"], "hindsight/test")
+        self.assertIsNone(answer["connection"], "upstream connections must be reusable")
         self.assertEqual(answer["body"], sent)
 
     def test_stencil_answers(self):

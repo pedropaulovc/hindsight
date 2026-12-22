@@ -32,6 +32,7 @@ class Provider(BaseHTTPRequestHandler):
                 "path": self.path,
                 "authorization": self.headers["Authorization"],
                 "user_agent": self.headers["User-Agent"],
+                "connection": self.headers["Connection"],
                 "body": body,
             }
         ).encode()

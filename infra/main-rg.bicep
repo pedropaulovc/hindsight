@@ -884,7 +884,7 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
         }
         {
           name: 'HINDSIGHT_API_DECISION_MODEL_BASE_URL'
-          value: 'http://localhost:${decisionProxyPort}'
+          value: 'http://127.0.0.1:${decisionProxyPort}'
         }
         {
           name: 'HINDSIGHT_API_DECISION_MODEL_API_KEY'
@@ -960,6 +960,9 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
 resource decisionProxyContainer 'Microsoft.Web/sites/sitecontainers@2025-03-01' = {
   parent: hindsightApp
   name: 'decision-proxy'
+  dependsOn: [
+    hindsightContainer
+  ]
   properties: {
     image: decisionProxyImage
     isMain: false
@@ -979,10 +982,7 @@ resource decisionProxyContainer 'Microsoft.Web/sites/sitecontainers@2025-03-01' 
 
 resource hindsightContainer 'Microsoft.Web/sites/sitecontainers@2025-03-01' = {
   parent: hindsightApp
-  name: 'hindsight'
-  dependsOn: [
-    decisionProxyContainer
-  ]
+  name: 'main'
   properties: {
     image: hindsightImage
     isMain: true
@@ -1070,12 +1070,12 @@ AppServiceConsoleLogs
     Logger = tostring(payload.logger),
     Exception = tostring(payload.exception)
 | where Severity in~ ('ERROR', 'CRITICAL')
-| where Error has_any ('embedding', 'openai', 'typesafe', 'stencil', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
-    or Exception has_any ('embedding', 'openai', 'typesafe', 'stencil', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
+| where Error has_any ('embedding', 'openai', 'typesafe', 'stencil', 'systemone', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
+    or Exception has_any ('embedding', 'openai', 'typesafe', 'stencil', 'systemone', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
     or Logger has_any ('decision_model', 'decision_reranker')
 | where (Error !has '429' and (isempty(Exception) or Exception !has '429'))
-    or Error has_any ('typesafe', 'stencil', 'jev', 'decision_model')
-    or Exception has_any ('typesafe', 'stencil', 'jev', 'decision_model')
+    or Error has_any ('typesafe', 'stencil', 'systemone', 'jev', 'decision_model')
+    or Exception has_any ('typesafe', 'stencil', 'systemone', 'jev', 'decision_model')
     or Logger has_any ('decision_model', 'decision_reranker')
 | where not (
     (Error contains 'Failed to generate batch embeddings' or Exception contains 'Failed to generate batch embeddings')

@@ -3,11 +3,12 @@
 # answer on the real host names with certificates from a throwaway CA.
 set -euo pipefail
 
-readonly tests_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+tests_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+certs="$(mktemp -d)"
+readonly tests_dir certs
 readonly image="${1:-hindsight-decision-proxy:test}"
 readonly python_image='python:3.13-alpine'
 readonly run="decision-proxy-test-$$"
-readonly certs="$(mktemp -d)"
 
 cleanup() {
   docker rm -f "${run}-mock" "${run}-proxy" >/dev/null 2>&1 || true
@@ -40,14 +41,21 @@ docker run --detach --name "${run}-proxy" --network "$run" \
 
 docker run --rm --network "container:${run}-proxy" --volume "${tests_dir}:/tests:ro" \
   "$python_image" sh -c '
-    for _ in $(seq 50); do nc -z 127.0.0.1 8889 && break; sleep 0.1; done
-    python /tests/test_proxy.py'
+    wait_for() {
+      for _ in $(seq 100); do nc -z "$1" "$2" && return; sleep 0.1; done
+      echo "$1:$2 never came up" >&2
+      exit 1
+    }
+    wait_for cloud.stencil.so 443
+    wait_for 127.0.0.1 8889
+    python /tests/test_proxy.py' || { docker logs "${run}-proxy"; docker logs "${run}-mock"; exit 1; }
 
-logs="$(docker logs "${run}-proxy" 2>/dev/null | grep '^{')"
-if grep -E 'stencil-key|typesafe-key' <<<"$logs"; then
+all_logs="$(docker logs "${run}-proxy" 2>&1)"
+if grep -E 'stencil-key|typesafe-key' <<<"$all_logs"; then
   printf '%s\n' 'A key reached the logs.' >&2
   exit 1
 fi
+logs="$(grep '^{' <<<"$all_logs")"
 # Every line is JSON, and only a plain Stencil answer is below WARNING.
 jq --exit-status --slurp '
   length > 30 and all(.[];
