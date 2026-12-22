@@ -15,9 +15,12 @@ jobs:
     name: Ask Stencil and TypeSafe through the proxy
     runs-on: ubuntu-latest
     # Forks and Dependabot get no secrets, and must not run code next to them.
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+      && github.actor != 'dependabot[bot]'
     environment: provider-test
-    timeout-minutes: 5
+    timeout-minutes: 18
     steps:
       - name: Check out repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

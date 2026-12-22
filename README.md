@@ -31,11 +31,11 @@ Workflow runs serialize per Git ref, so PR checks and branch validation cannot d
 
 When TypeSafe fails too, its response goes back and Hindsight's own retries start over at Stencil. A TypeSafe 401, 402 or 403 becomes a 503, because Hindsight would not retry it otherwise.
 
-Every request asks Stencil first, also while Stencil is throttling. There is no cooldown: a 429 costs one short round trip, and the proxy keeps no state.
+Every request asks Stencil first, also while Stencil is throttling. There is no cooldown: a 429 costs one short round trip, and the proxy keeps no state. On December 22, 2026, Stencil allowed 500,000 tokens a minute and 3,000,000 an hour on `/v1/systemone`. Asking while throttled did not move the reset time.
 
 The two providers share the request and response format and the `jev-latest` alias for the text requests Hindsight sends. Images differ: Stencil does not take TypeSafe's image format, so `HINDSIGHT_API_DECISION_MODEL_VISION` has to stay off.
 
-The caller's `Authorization` header goes to Stencil only; the proxy replaces it with its own key for TypeSafe. It receives no other app setting. It logs one JSON line per request, without bodies or keys, at `INFO` when Stencil answers and `WARNING` otherwise. Those lines never trigger the model-error alert. To see how often, and why, requests fall back:
+The caller's `Authorization` header goes to Stencil only; the proxy replaces it with its own key for TypeSafe. It receives no other app setting. It logs one JSON line per request, without bodies or keys, at `INFO` when Stencil answers and `WARNING` otherwise. Those lines never trigger the model-error alert. `trace_id` holds the trace ID when a request carries a W3C `traceparent` header; Hindsight 1.4.1 and earlier don't send one, and the proxy never passes trace headers on to the providers. `stencil_retry_after` is the number of seconds until Stencil's limit resets; above 60, it was the hourly limit. To see how often, and why, requests fall back:
 
 ```kusto
 AppServiceConsoleLogs
@@ -45,13 +45,18 @@ AppServiceConsoleLogs
     by tostring(entry.message), bin(TimeGenerated, 1h)
 ```
 
-A steady `stencil failed with 401` (or 402, 403) means the Stencil key or plan needs attention while TypeSafe is billed for everything.
+`alert-hindsight-decision-fallback` checks these lines every 15 minutes and fires when, within the last hour, either
+
+- Stencil answered more than three calls with 401, 402 or 403, so its key or plan needs attention, or
+- at least ten calls fell back, and most calls did in three or more 5-minute periods. Hitting the per-minute limit stays quiet; steady traffic after the hourly limit is used up can fire it.
+
+TypeSafe is billed while either lasts.
 
 `tests/decision-proxy/run.sh` builds the image and runs it against mock providers. It needs Docker, OpenSSL and `jq`.
 
 `tests/decision-proxy/live.sh` asks the real providers two small requests, the second with a made-up Stencil key to force the fallback. Pull requests that change the proxy run it with the `STENCIL_API_KEY` and `TYPESAFE_API_KEY` secrets of the `provider-test` environment; forks and Dependabot never do.
 
-`main` deployments publish the image as `ghcr.io/pedropaulovc/hindsight-decision-proxy`, tagged with the git tree hash of `decision-proxy/`. App Service pulls it anonymously, so the package must be public; GitHub creates it private, and the workflow stops before touching Azure until that is changed once.
+`main` deployments publish the image as `ghcr.io/pedropaulovc/hindsight-decision-proxy`, tagged with the git tree hash of `decision-proxy/`. App Service pulls it anonymously, so the package must be public; the workflow checks that and stops before touching Azure if it is not.
 
 To go back to the plain container, revert the change that introduced the proxy, then delete the `main` and `decision-proxy` containers with `az webapp sitecontainers delete`: incremental deployments leave them behind. In an emergency, `az webapp config appsettings set` can point `HINDSIGHT_API_DECISION_MODEL_BASE_URL` straight at `https://cloud.stencil.so`.
 

@@ -116,3 +116,4 @@ output rateLimitActionGroupId string = hindsightResources.outputs.rateLimitActio
 output llmRateLimitAlertId string = hindsightResources.outputs.llmRateLimitAlertId
 output llmGenericErrorAlertId string = hindsightResources.outputs.llmGenericErrorAlertId
 output hindsightAppModelErrorAlertId string = hindsightResources.outputs.hindsightAppModelErrorAlertId
+output decisionFallbackAlertId string = hindsightResources.outputs.decisionFallbackAlertId

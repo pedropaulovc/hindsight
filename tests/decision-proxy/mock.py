@@ -33,11 +33,15 @@ class Provider(BaseHTTPRequestHandler):
                 "authorization": self.headers["Authorization"],
                 "user_agent": self.headers["User-Agent"],
                 "connection": self.headers["Connection"],
+                "http_version": self.request_version,
+                "trace_headers": [h for h in ("traceparent", "tracestate", "baggage") if h in self.headers],
                 "body": body,
             }
         ).encode()
         self.send_response(behaviour)
         self.send_header("Content-Type", "application/json")
+        if behaviour == 429:
+            self.send_header("Retry-After", {"stencil": "214", "typesafe": "7"}[provider])
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
