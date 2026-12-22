@@ -25,9 +25,9 @@ expect() {
   result=1
 }
 
-# Stencil's per-minute limit covers the whole account, so production traffic can
-# throttle the first call. Then nothing about Stencil's answer was tested: wait for
-# the next minute and ask again.
+# Stencil's limits per minute and per hour cover the whole account, so production
+# traffic can throttle the first call. Then nothing about Stencil's answer was
+# tested: wait for the reset if it is near and ask again, or fail and say when.
 for attempt in 1 2 3; do
   result=0
   docker run --rm --network "container:${proxy}" --env STENCIL_API_KEY \
@@ -43,11 +43,14 @@ for attempt in 1 2 3; do
     break
   fi
   printf 'Attempt %s: Stencil is throttling this account.\n' "$attempt"
-  docker run --rm --env STENCIL_API_KEY --volume "${tests_dir}:/tests:ro" \
-    python:3.13-alpine python /tests/why_throttled.py || true
-  if ((attempt < 3)); then
-    sleep 65
+  reason="$(docker run --rm --env STENCIL_API_KEY --volume "${tests_dir}:/tests:ro" \
+    python:3.13-alpine python /tests/why_throttled.py || true)"
+  printf '%s\n' "$reason"
+  wait="$(sed -n 's/^ *retry-after: \([0-9]\{1,5\}\)$/\1/Ip' <<<"$reason")"
+  if ((attempt == 3 || ${wait:-0} > 300)); then
+    break
   fi
+  sleep "$((${wait:-60} + 5))"
 done
 
 expect 'Stencil answered its own key' '^stencil answered 200 '

@@ -1104,10 +1104,10 @@ AppServiceConsoleLogs
 }
 
 // Hindsight sees no error while TypeSafe answers, so only the proxy's own log shows
-// that Stencil is out and TypeSafe is billed instead. One throttled burst is normal
-// and spans at most two 5-minute periods, so it takes three periods within the hour
-// in which most calls fell back. A refused key does not recover by itself and needs
-// only a few calls.
+// that Stencil is out and TypeSafe is billed instead. Hitting the per-minute limit is
+// normal and spans at most two 5-minute periods, so it takes three periods within the
+// hour in which most calls fell back. Steady traffic after the hourly limit is used up
+// can do that too. A refused key does not recover by itself and needs only a few calls.
 resource decisionFallbackAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
   name: 'alert-hindsight-decision-fallback'
   location: location

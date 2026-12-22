@@ -40,6 +40,8 @@ class Provider(BaseHTTPRequestHandler):
         ).encode()
         self.send_response(behaviour)
         self.send_header("Content-Type", "application/json")
+        if behaviour == 429:
+            self.send_header("Retry-After", {"stencil": "214", "typesafe": "7"}[provider])
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
