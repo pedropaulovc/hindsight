@@ -20,7 +20,14 @@ def ask(stencil, typesafe, padding="", path="/v1/systemone"):
     request = urllib.request.Request(
         URL + path,
         json.dumps(body).encode(),
-        {"Authorization": "Bearer stencil-key", "Content-Type": "application/json", "User-Agent": "hindsight/test"},
+        {
+            "Authorization": "Bearer stencil-key",
+            "Content-Type": "application/json",
+            "User-Agent": "hindsight/test",
+            "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            "tracestate": "vendor=value",
+            "baggage": "bank=secret",
+        },
     )
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
@@ -39,6 +46,8 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(answer["path"], "/v1/systemone")
         self.assertEqual(answer["user_agent"], "hindsight/test")
         self.assertIsNone(answer["connection"], "upstream connections must be reusable")
+        self.assertEqual(answer["http_version"], "HTTP/1.1")
+        self.assertEqual(answer["trace_headers"], [])
         self.assertEqual(answer["body"], sent)
 
     def test_stencil_answers(self):

@@ -5,8 +5,14 @@
 
 # "429" when one provider was asked, "429 : 200" when both were.
 map $upstream_status $stencil_status {
-    default     "";
+    default     "no answer";
     "~^(\d+)"   $1;
+}
+
+# The trace ID of a W3C traceparent. Hindsight 1.4.1 does not send one yet.
+map $http_traceparent $trace_id {
+    default                             "";
+    "~^[0-9a-f]{2}-([0-9a-f]{32})-"     $1;
 }
 
 map $provider $severity {
@@ -24,7 +30,7 @@ map $provider $summary {
 # that is what the model-error alert counts.
 log_format decision escape=json
     '{"severity":"$severity","logger":"decision_proxy","message":"$summary",'
-    '"timestamp":"$time_iso8601","provider":"$provider","status":$status,'
+    '"timestamp":"$time_iso8601","trace_id":"$trace_id","provider":"$provider","status":$status,'
     '"upstream_status":"$upstream_status","upstream_seconds":"$upstream_response_time",'
     '"total_seconds":$request_time,"request_bytes":$request_length}';
 
@@ -75,6 +81,10 @@ server {
         set $provider stencil;
         proxy_pass https://stencil;
         proxy_set_header Host cloud.stencil.so;
+        # Trace context stays here: it means nothing to the providers.
+        proxy_set_header traceparent "";
+        proxy_set_header tracestate "";
+        proxy_set_header baggage "";
         proxy_ssl_name cloud.stencil.so;
         proxy_read_timeout 10s;
 
@@ -91,6 +101,9 @@ server {
         set $provider typesafe;
         proxy_pass https://typesafe;
         proxy_set_header Host api.typesafe.ai;
+        proxy_set_header traceparent "";
+        proxy_set_header tracestate "";
+        proxy_set_header baggage "";
         proxy_set_header Authorization "Bearer ${TYPESAFE_API_KEY}";
         proxy_ssl_name api.typesafe.ai;
         proxy_read_timeout 30s;

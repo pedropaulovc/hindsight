@@ -33,6 +33,8 @@ class Provider(BaseHTTPRequestHandler):
                 "authorization": self.headers["Authorization"],
                 "user_agent": self.headers["User-Agent"],
                 "connection": self.headers["Connection"],
+                "http_version": self.request_version,
+                "trace_headers": [h for h in ("traceparent", "tracestate", "baggage") if h in self.headers],
                 "body": body,
             }
         ).encode()

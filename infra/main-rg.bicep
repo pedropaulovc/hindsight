@@ -1103,6 +1103,75 @@ AppServiceConsoleLogs
   }
 }
 
+// Hindsight sees no error while TypeSafe answers, so only the proxy's own log shows
+// that Stencil is out and TypeSafe is billed instead. One throttled burst is normal
+// and spans at most two 5-minute periods, so it takes three periods within the hour
+// in which most calls fell back. A refused key does not recover by itself and needs
+// only a few calls.
+resource decisionFallbackAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
+  name: 'alert-hindsight-decision-fallback'
+  location: location
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'Hindsight decision calls fall back to TypeSafe'
+    description: 'Alerts when Stencil Cloud refuses its key or plan (HTTP 401, 402 or 403), or when most Jev decision calls fell back to TypeSafe in at least three 5-minute periods of the last hour. Hindsight keeps working, but TypeSafe is billed. The Reason dimension says which.'
+    severity: 2
+    enabled: true
+    evaluationFrequency: 'PT15M'
+    windowSize: 'PT1H'
+    autoMitigate: true
+    scopes: [
+      logAnalytics.id
+    ]
+    criteria: {
+      allOf: [
+        {
+          query: format('''
+AppServiceConsoleLogs
+| where _ResourceId =~ '{0}'
+| where TimeGenerated > ago(1h)
+| extend call = parse_json(ResultDescription)
+| where tostring(call.logger) == 'decision_proxy'
+| extend StencilStatus = toint(extract(@'^(\d+)', 1, tostring(call.upstream_status)))
+| extend Refused = StencilStatus in (401, 402, 403)
+| extend FellBack = tostring(call.provider) != 'stencil' and not(Refused)
+| summarize Calls = count(), Refusals = countif(Refused), Fallbacks = countif(FellBack) by Period = bin(TimeGenerated, 5m)
+| summarize Refusals = sum(Refusals), Fallbacks = sum(Fallbacks), BadPeriods = countif(Fallbacks * 2 > Calls)
+| extend Reason = pack_array(
+    iff(Refusals > 3, 'Stencil refuses the key or plan', ''),
+    iff(Fallbacks >= 10 and BadPeriods >= 3, 'Most calls keep falling back', ''))
+| mv-expand Reason to typeof(string)
+| where isnotempty(Reason)
+''', hindsightApp.id)
+          timeAggregation: 'Count'
+          dimensions: [
+            {
+              name: 'Reason'
+              operator: 'Include'
+              values: [
+                '*'
+              ]
+            }
+          ]
+          operator: 'GreaterThan'
+          threshold: 0
+        }
+      ]
+    }
+    actions: {
+      actionGroups: [
+        rateLimitActionGroup.id
+      ]
+    }
+    skipQueryValidation: false
+  }
+  tags: {
+    application: 'hindsight'
+    managedBy: 'bicep'
+    purpose: 'error-alerting'
+  }
+}
+
 resource rateLimitActionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
   name: 'ag-hindsight-429'
   location: 'global'

@@ -60,6 +60,7 @@ logs="$(grep '^{' <<<"$all_logs")"
 jq --exit-status --slurp '
   length > 30 and all(.[];
     .logger == "decision_proxy"
+    and .trace_id == "0af7651916cd43dd8448eb211c80319c"
     and .severity == (if .provider == "stencil" then "INFO" else "WARNING" end)
     and (.upstream_status | contains(" : ")) == (.provider != "stencil"))' <<<"$logs" >/dev/null
 jq --raw-output '.message' <<<"$logs" | sort | uniq -c
