@@ -18,9 +18,9 @@ USAGE
 
 resource_group=rg-hindsight-wu2
 production_server=pg-hindsight-wu2
-app=app-hindsight-wu2
+app="app-hindsight-wu2"
 health_url=https://hindsight.vza.net/health
-vnet=vnet-hindsight-wu2
+vnet="vnet-hindsight-wu2"
 subnet=snet-compact-db
 subnet_prefix=10.20.9.0/28
 container=aci-hindsight-compact-db
