@@ -8,6 +8,8 @@ Decision-making and recall ranking use Jev through Stencil Cloud at [https://clo
 
 PostgreSQL housekeeping and vector-index settings in `infra/main-rg.bicep` keep the database footprint bounded on `Standard_B1ms`: `HINDSIGHT_API_AUDIT_LOG_RETENTION_DAYS=14` and `HINDSIGHT_API_OPERATION_RETENTION_DAYS=14` prune old audit rows and completed operation payloads, `HINDSIGHT_API_MENTAL_MODEL_HISTORY_MAX_ENTRIES=5` caps per-model refresh history snapshots, `HINDSIGHT_API_VECTOR_INDEX_MIN_ROWS=5000` avoids creating partial HNSW indexes on small banks, and `HINDSIGHT_API_ANN_MAX_SCAN_TUPLES=1500` bounds resumed `pgvector` iterative scans.
 
+Embeddings are stored at 512 dimensions (`HINDSIGHT_API_EMBEDDINGS_OPENAI_DIMENSIONS=512`) so the vector indexes fit in the memory of `Standard_B1ms`. The setting must match the `vector(n)` size of `memory_units.embedding` and `mental_models.embedding`; Hindsight refuses to start on a mismatch. To change it, stop the app, convert both columns, then deploy the new value. `text-embedding-3-small` vectors can be shortened in SQL without re-embedding: `ALTER COLUMN embedding TYPE vector(512) USING l2_normalize(subvector(embedding, 1, 512))::vector(512)`, with the HNSW indexes dropped first and recreated after. Shortening cannot be undone without a restore or re-embedding.
+
 ## API image and deployment validation
 
 The API runs the official Hindsight slim image without local source patches or a custom image build. `infra/Dockerfile` is the version pin tracked by Dependabot; Bicep reads its literal `FROM` line and deploys that image directly.

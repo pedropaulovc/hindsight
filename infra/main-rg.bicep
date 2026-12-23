@@ -875,6 +875,12 @@ resource hindsightApp 'Microsoft.Web/sites@2023-12-01' = {
           value: embeddingModelName
         }
         {
+          // Must equal the vector(n) size of memory_units.embedding and mental_models.embedding:
+          // Hindsight refuses to start on a mismatch once those tables hold rows.
+          name: 'HINDSIGHT_API_EMBEDDINGS_OPENAI_DIMENSIONS'
+          value: '512'
+        }
+        {
           name: 'HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL'
           value: embeddingBaseUrl
         }
