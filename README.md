@@ -8,7 +8,25 @@ Decision-making and recall ranking use Jev through Stencil Cloud at [https://clo
 
 PostgreSQL housekeeping and vector-index settings in `infra/main-rg.bicep` keep the database footprint bounded on `Standard_B1ms`: `HINDSIGHT_API_AUDIT_LOG_RETENTION_DAYS=14` and `HINDSIGHT_API_OPERATION_RETENTION_DAYS=14` prune old audit rows and completed operation payloads, `HINDSIGHT_API_MENTAL_MODEL_HISTORY_MAX_ENTRIES=5` caps per-model refresh history snapshots, `HINDSIGHT_API_VECTOR_INDEX_MIN_ROWS=5000` avoids creating partial HNSW indexes on small banks, and `HINDSIGHT_API_ANN_MAX_SCAN_TUPLES=1500` bounds resumed `pgvector` iterative scans.
 
-Embeddings are stored at 512 dimensions (`HINDSIGHT_API_EMBEDDINGS_OPENAI_DIMENSIONS=512`) so the vector indexes fit in the memory of `Standard_B1ms`. The setting must match the `vector(n)` size of `memory_units.embedding` and `mental_models.embedding`; Hindsight refuses to start on a mismatch. To change it, stop the app, convert both columns, then deploy the new value. `text-embedding-3-small` vectors can be shortened in SQL without re-embedding: `ALTER COLUMN embedding TYPE vector(512) USING l2_normalize(subvector(embedding, 1, 512))::vector(512)`, with the HNSW indexes dropped first and recreated after. Shortening cannot be undone without a restore or re-embedding.
+Embeddings are stored at 512 dimensions (`HINDSIGHT_API_EMBEDDINGS_OPENAI_DIMENSIONS=512`) so the vector indexes fit in the memory of `Standard_B1ms`. The setting must match the `vector(n)` size of `memory_units.embedding` and `mental_models.embedding`; Hindsight refuses to start on a mismatch. To shorten it further, use `scripts/compact-db.sh convert` below; `text-embedding-3-small` vectors need no re-embedding. Shortening cannot be undone without a restore or re-embedding.
+
+### Database compaction
+
+`scripts/compact-db.sh` shrinks the database. It needs a signed-in Azure CLI, and creates and removes its own temporary subnet and container because the server has no public access.
+
+```bash
+./scripts/compact-db.sh status --server pg-hindsight-wu2
+./scripts/compact-db.sh vacuum --server pg-hindsight-wu2 --production
+./scripts/compact-db.sh convert 512 --server pg-hindsight-wu2 --production
+```
+
+- `status` is read-only and prints table sizes and vector dimensions.
+- `vacuum` rewrites the history, log and link tables to return unused space.
+- `convert` shortens stored vectors. It saves the index definitions, converts both columns and rebuilds the indexes in one transaction, which rolls back if row counts or indexes differ afterwards.
+
+`vacuum` and `convert` stop Hindsight on production and start it again when they finish. Before running either there, restore the server under another name with `az postgres flexible-server restore` and pass that name to `--server`.
+
+After a production `convert`, change `HINDSIGHT_API_EMBEDDINGS_OPENAI_DIMENSIONS` in `infra/main-rg.bicep` and merge it before any other deploy. Never merge it first: every push to `main` deploys, and Hindsight would not start.
 
 ## API image and deployment validation
 

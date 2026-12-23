@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Shrinks the Hindsight database. See "Database compaction" in README.md.
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: scripts/compact-db.sh COMMAND --server NAME [--production]
+
+  status              Print sizes and vector dimensions. Read-only.
+  convert DIMENSIONS  Shorten stored vectors and rebuild their indexes.
+  vacuum              Return unused space in the history, log and link tables.
+
+convert and vacuum on pg-hindsight-wu2 also need --production, and stop
+Hindsight while they run. Try them on a restored copy first.
+USAGE
+  exit 2
+}
+
+resource_group=rg-hindsight-wu2
+production_server=pg-hindsight-wu2
+app=app-hindsight-wu2
+health_url=https://hindsight.vza.net/health
+vnet=vnet-hindsight-wu2
+subnet=snet-compact-db
+subnet_prefix=10.20.9.0/28
+container=aci-hindsight-compact-db
+dimensions_setting=HINDSIGHT_API_EMBEDDINGS_OPENAI_DIMENSIONS
+job_timeout_seconds=3600
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+command="${1:-}"
+[[ $command =~ ^(status|convert|vacuum)$ ]] || usage
+shift
+
+job_args=("$command")
+if [[ $command == convert ]]; then
+  [[ ${1:-} =~ ^[1-9][0-9]*$ ]] || usage
+  job_args+=("$1")
+  shift
+fi
+
+server=
+confirmation=none
+while (($#)); do
+  case "$1" in
+    --server) server="${2:-}"; shift; (($#)) && shift ;;
+    --production) confirmation=production; shift ;;
+    *) usage ;;
+  esac
+done
+[[ $server =~ ^[a-z0-9-]+$ ]] || usage
+
+target=copy
+[[ $server == "$production_server" ]] && target=production
+if [[ $target == production && $command != status && $confirmation != production ]]; then
+  echo "$command on $server stops Hindsight; add --production to confirm." >&2
+  exit 2
+fi
+
+log_file="$(mktemp -t compact-db.XXXXXX.log)"
+access=none
+# running: untouched or restarted. stopped: safe to start. unknown: a conversion may have committed.
+app_state=running
+
+wait_for_health() {
+  local deadline=$((SECONDS + 600))
+  until curl -fsS -m 10 -o /dev/null "$health_url" 2>/dev/null; do
+    if ((SECONDS > deadline)); then
+      echo "Hindsight is not healthy after 10 minutes: $health_url" >&2
+      return 1
+    fi
+    sleep 5
+  done
+  echo "Hindsight is healthy."
+}
+
+start_app() {
+  az webapp start -g "$resource_group" -n "$app" -o none || return 1
+  app_state=running
+  wait_for_health
+}
+
+close_access() {
+  [[ $access == open ]] || return 0
+  az container delete -g "$resource_group" -n "$container" --yes -o none || true
+  local attempt
+  for attempt in {1..10}; do
+    if az network vnet subnet delete -g "$resource_group" --vnet-name "$vnet" -n "$subnet" 2>/dev/null; then
+      access=none
+      return 0
+    fi
+    sleep 30
+  done
+  echo "Could not delete subnet $subnet after $attempt attempts; delete it by hand." >&2
+  return 1
+}
+
+cleanup() {
+  local exit_code=$?
+  trap - EXIT
+  set +e
+  if [[ $app_state == stopped ]]; then
+    start_app || exit_code=1
+  fi
+  close_access || exit_code=1
+  if [[ $app_state == unknown ]]; then
+    echo "Hindsight is still stopped: the conversion's outcome is unknown." >&2
+    echo "Run 'status', set $dimensions_setting to match, then start $app." >&2
+    exit_code=1
+  fi
+  echo "Log: $log_file"
+  exit "$exit_code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+open_access() {
+  local existing
+  existing="$(az container list -g "$resource_group" --query "[?name=='$container'].name" -o tsv)"
+  if [[ -n $existing ]]; then
+    echo "$container already exists: another run is active or was interrupted." >&2
+    return 1
+  fi
+  access=open
+  az network vnet subnet create -g "$resource_group" --vnet-name "$vnet" -n "$subnet" \
+    --address-prefixes "$subnet_prefix" \
+    --delegations Microsoft.ContainerInstance/containerGroups -o none
+}
+
+# Runs compact-db.py as the container's only process, so its exit ends the container.
+run_job() {
+  local state deadline
+  az container create -g "$resource_group" -n "$container" --image "$image" \
+    --os-type Linux --cpu 1 --memory 1 --restart-policy Never \
+    --vnet "$vnet" --subnet "$subnet" \
+    --secure-environment-variables "DBURL=$database_url" "JOB=$job_source" \
+    --command-line "/bin/sh -c 'echo \$JOB | base64 -d > /tmp/job.py && exec python -u /tmp/job.py $*'" \
+    -o none || return 1
+
+  deadline=$((SECONDS + job_timeout_seconds))
+  while true; do
+    state="$(az container show -g "$resource_group" -n "$container" \
+      --query 'containers[0].instanceView.currentState.state' -o tsv || true)"
+    [[ $state == Terminated ]] && break
+    if ((SECONDS > deadline)); then
+      echo "Job did not finish within $job_timeout_seconds seconds." >&2
+      return 1
+    fi
+    sleep 10
+  done
+
+  az container logs -g "$resource_group" -n "$container" >"$log_file" || return 1
+  cat "$log_file"
+  az container delete -g "$resource_group" -n "$container" --yes -o none
+  grep -q '^DONE' "$log_file"
+}
+
+image="$(awk '$1 == "FROM" { print $2; exit }' "$script_dir/../infra/Dockerfile")"
+job_source="$(base64 -w0 "$script_dir/compact-db.py")"
+database_url="$(az webapp config appsettings list -g "$resource_group" -n "$app" \
+  --query "[?name=='HINDSIGHT_API_DATABASE_URL'].value" -o tsv)"
+if [[ $database_url != *"@$production_server."* ]]; then
+  echo "HINDSIGHT_API_DATABASE_URL does not point at $production_server." >&2
+  exit 1
+fi
+database_url="${database_url/@"$production_server."/@"$server."}"
+
+open_access
+
+if [[ $command == convert ]]; then
+  # Refuse a pointless conversion before it costs any downtime.
+  run_job status
+  while read -r _ table current; do
+    if ((current <= job_args[1])); then
+      echo "$table already has $current dimensions; nothing converted." >&2
+      exit 1
+    fi
+  done < <(grep '^DIMENSIONS ' "$log_file")
+fi
+
+if [[ $target == production && $command != status ]]; then
+  echo "Restore point before stopping Hindsight: $(date -u +%FT%TZ)"
+  app_state=stopped
+  az webapp stop -g "$resource_group" -n "$app" -o none
+fi
+
+if [[ $command != convert || $target != production ]]; then
+  run_job "${job_args[@]}"
+  exit 0
+fi
+
+app_state=unknown
+job_result=ok
+run_job "${job_args[@]}" || job_result=failed
+if grep -q "^COMMITTED ${job_args[1]}\$" "$log_file"; then
+  az webapp config appsettings set -g "$resource_group" -n "$app" \
+    --settings "$dimensions_setting=${job_args[1]}" -o none
+  app_state=stopped
+  echo "Now set $dimensions_setting to ${job_args[1]} in infra/main-rg.bicep and merge it before any other deploy."
+fi
+# ABORT without COMMITTED means the transaction rolled back.
+if grep -q '^ABORT' "$log_file"; then
+  app_state=stopped
+fi
+[[ $job_result == ok ]]
