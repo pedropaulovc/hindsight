@@ -18,6 +18,9 @@ APP_DISCONNECT_SECONDS = 120
 
 START = time.time()
 
+# before | in_transaction | committed. Decides whether a failed conversion changed anything.
+conversion = "before"
+
 
 def log(*parts):
     print(f"[{time.time() - START:6.1f}s]", *parts, flush=True)
@@ -76,8 +79,10 @@ async def wait_for_app_to_disconnect(conn):
 
 
 async def convert(conn, target):
+    global conversion
     await wait_for_app_to_disconnect(conn)
     await conn.execute("SET maintenance_work_mem = '256MB'")
+    conversion = "in_transaction"
     async with conn.transaction():
         for table in VECTOR_TABLES:
             await conn.execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
@@ -111,6 +116,7 @@ async def convert(conn, target):
             )
             if unnormalized:
                 raise SystemExit(f"ABORT: {unnormalized} vectors in {table} are not unit length")
+    conversion = "committed"
     # compact-db.sh looks for this line to decide which dimension the app must start with.
     print(f"COMMITTED {target}", flush=True)
 
@@ -128,8 +134,7 @@ async def vacuum(conn):
     await status(conn)
 
 
-async def main():
-    command = sys.argv[1]
+async def run(command):
     settings = {"statement_timeout": "0", "idle_in_transaction_session_timeout": "0", "lock_timeout": "60s"}
     if command == "status":
         settings = {"statement_timeout": "60s", "default_transaction_read_only": "on"}
@@ -138,16 +143,25 @@ async def main():
     if command == "status":
         await status(conn)
     if command == "convert":
-        try:
-            await convert(conn, int(sys.argv[2]))
-        except asyncpg.PostgresConnectionError:
-            raise  # The commit may or may not have reached the server.
-        except asyncpg.PostgresError as error:
-            raise SystemExit(f"ABORT: {error!r}") from error
+        await convert(conn, int(sys.argv[2]))
     if command == "vacuum":
         await vacuum(conn)
     await conn.close()
     print("DONE", flush=True)
+
+
+async def main():
+    try:
+        await run(sys.argv[1])
+    except Exception as error:
+        # An error reported by the server rolls the transaction back. After a lost
+        # connection the commit may still have happened, so claim nothing.
+        rolled_back = isinstance(error, asyncpg.PostgresError) and not isinstance(
+            error, asyncpg.PostgresConnectionError
+        )
+        if conversion == "before" or (conversion == "in_transaction" and rolled_back):
+            raise SystemExit(f"ABORT: {error!r}") from error
+        raise
 
 
 asyncio.run(main())

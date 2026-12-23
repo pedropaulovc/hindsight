@@ -48,7 +48,7 @@ while (($#)); do
     *) usage ;;
   esac
 done
-[[ $server =~ ^[a-z0-9-]+$ ]] || usage
+[[ $server =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || usage
 
 target=copy
 [[ $server == "$production_server" ]] && target=production
@@ -98,6 +98,7 @@ close_access() {
 cleanup() {
   local exit_code=$?
   trap - EXIT
+  trap '' INT TERM
   set +e
   if [[ $app_state == stopped ]]; then
     start_app || exit_code=1
@@ -116,43 +117,73 @@ trap 'exit 130' INT TERM
 
 open_access() {
   local existing
-  existing="$(az container list -g "$resource_group" --query "[?name=='$container'].name" -o tsv)"
+  # The subnet lives for the whole run, so it also keeps a second run out.
+  existing="$(az network vnet subnet list -g "$resource_group" --vnet-name "$vnet" \
+    --query "[?name=='$subnet'].name" -o tsv)"
   if [[ -n $existing ]]; then
-    echo "$container already exists: another run is active or was interrupted." >&2
+    echo "$subnet already exists: another run is active or was interrupted." >&2
     return 1
   fi
-  access=open
   az network vnet subnet create -g "$resource_group" --vnet-name "$vnet" -n "$subnet" \
     --address-prefixes "$subnet_prefix" \
     --delegations Microsoft.ContainerInstance/containerGroups -o none
+  access=open
+}
+
+fetch_logs() {
+  local attempt
+  for attempt in {1..5}; do
+    if az container logs -g "$resource_group" -n "$container" | tr -d '\r' >"$log_file"; then
+      cat "$log_file"
+      return 0
+    fi
+    sleep 5
+  done
+  access=kept
+  echo "Could not read the job's log after $attempt attempts. Keeping $container and $subnet;" >&2
+  echo "read it with 'az container logs', then delete both." >&2
+  return 1
 }
 
 # Runs compact-db.py as the container's only process, so its exit ends the container.
+# Callers may use it with ||, which turns off set -e in here: check every step.
 run_job() {
-  local state deadline
+  local state deadline existing
+  : >"$log_file"
   az container create -g "$resource_group" -n "$container" --image "$image" \
     --os-type Linux --cpu 1 --memory 1 --restart-policy Never \
     --vnet "$vnet" --subnet "$subnet" \
     --secure-environment-variables "DBURL=$database_url" "JOB=$job_source" \
     --command-line "/bin/sh -c 'echo \$JOB | base64 -d > /tmp/job.py && exec python -u /tmp/job.py $*'" \
-    -o none || return 1
+    -o none || {
+    existing="$(az container list -g "$resource_group" --query "[?name=='$container'].name" -o tsv)" || return 1
+    if [[ -z $existing ]]; then
+      echo "ABORT: the container was not created" | tee "$log_file" >&2
+      return 1
+    fi
+  }
 
   deadline=$((SECONDS + job_timeout_seconds))
   while true; do
-    state="$(az container show -g "$resource_group" -n "$container" \
-      --query 'containers[0].instanceView.currentState.state' -o tsv || true)"
-    [[ $state == Terminated ]] && break
+    # "<provisioning state>/<container state>", for example Succeeded/Running
+    state="$(az container show -g "$resource_group" -n "$container" --query \
+      "join('/', [provisioningState, containers[0].instanceView.currentState.state || 'None'])" -o tsv || true)"
+    [[ $state == */Terminated ]] && break
+    if [[ $state == Failed/None || $state == Failed/Waiting ]]; then
+      echo "ABORT: the container never started" | tee "$log_file" >&2
+      return 1
+    fi
     if ((SECONDS > deadline)); then
       echo "Job did not finish within $job_timeout_seconds seconds." >&2
+      fetch_logs
       return 1
     fi
     sleep 10
   done
 
-  az container logs -g "$resource_group" -n "$container" >"$log_file" || return 1
-  cat "$log_file"
+  fetch_logs || return 1
+  grep -q '^DONE' "$log_file" || return 1
   az container delete -g "$resource_group" -n "$container" --yes -o none
-  grep -q '^DONE' "$log_file"
 }
 
 image="$(awk '$1 == "FROM" { print $2; exit }' "$script_dir/../infra/Dockerfile")"
@@ -170,6 +201,7 @@ open_access
 if [[ $command == convert ]]; then
   # Refuse a pointless conversion before it costs any downtime.
   run_job status
+  grep -q '^DIMENSIONS ' "$log_file"
   while read -r _ table current; do
     if ((current <= job_args[1])); then
       echo "$table already has $current dimensions; nothing converted." >&2
@@ -197,9 +229,8 @@ if grep -q "^COMMITTED ${job_args[1]}\$" "$log_file"; then
     --settings "$dimensions_setting=${job_args[1]}" -o none
   app_state=stopped
   echo "Now set $dimensions_setting to ${job_args[1]} in infra/main-rg.bicep and merge it before any other deploy."
-fi
-# ABORT without COMMITTED means the transaction rolled back.
-if grep -q '^ABORT' "$log_file"; then
+elif grep -q '^ABORT' "$log_file"; then
+  # Nothing was committed.
   app_state=stopped
 fi
 [[ $job_result == ok ]]
