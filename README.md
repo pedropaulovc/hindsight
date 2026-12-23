@@ -12,7 +12,7 @@ Embeddings are stored at 512 dimensions (`HINDSIGHT_API_EMBEDDINGS_OPENAI_DIMENS
 
 ### Database compaction
 
-`scripts/compact-db.sh` shrinks the database. It needs a signed-in Azure CLI, and creates and removes its own temporary subnet and container because the server has no public access.
+`scripts/compact-db.sh` shrinks the database. It needs `jq` and a signed-in Azure CLI, and creates and removes its own temporary subnet and container because the server has no public access.
 
 ```bash
 ./scripts/compact-db.sh status --server pg-hindsight-wu2

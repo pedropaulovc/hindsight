@@ -59,6 +59,7 @@ fi
 
 log_file="$(mktemp -t compact-db.XXXXXX.log)"
 access=none
+subnet_id=
 # running: untouched or restarted. stopped: safe to start. unknown: a conversion may have committed.
 app_state=running
 
@@ -124,9 +125,9 @@ open_access() {
     echo "$subnet already exists: another run is active or was interrupted." >&2
     return 1
   fi
-  az network vnet subnet create -g "$resource_group" --vnet-name "$vnet" -n "$subnet" \
+  subnet_id="$(az network vnet subnet create -g "$resource_group" --vnet-name "$vnet" -n "$subnet" \
     --address-prefixes "$subnet_prefix" \
-    --delegations Microsoft.ContainerInstance/containerGroups -o none
+    --delegations Microsoft.ContainerInstance/containerGroups --query id -o tsv)"
   access=open
 }
 
@@ -145,17 +146,40 @@ fetch_logs() {
   return 1
 }
 
+# Reads the password from the environment, so it never shows up in a process listing.
+container_definition() {
+  DBURL="$database_url" JOB="$job_source" jq -n \
+    --arg name "$container" --arg image "$image" --arg subnet "$subnet_id" --arg args "$*" '{
+      apiVersion: "2023-05-01",
+      type: "Microsoft.ContainerInstance/containerGroups",
+      location: "westus2",
+      name: $name,
+      properties: {
+        osType: "Linux",
+        restartPolicy: "Never",
+        subnetIds: [{id: $subnet}],
+        containers: [{
+          name: $name,
+          properties: {
+            image: $image,
+            command: ["/bin/sh", "-c", ("echo $JOB | base64 -d > /tmp/job.py && exec python -u /tmp/job.py " + $args)],
+            environmentVariables: [
+              {name: "DBURL", secureValue: env.DBURL},
+              {name: "JOB", secureValue: env.JOB}
+            ],
+            resources: {requests: {cpu: 1, memoryInGB: 1}}
+          }
+        }]
+      }
+    }'
+}
+
 # Runs compact-db.py as the container's only process, so its exit ends the container.
 # Callers may use it with ||, which turns off set -e in here: check every step.
 run_job() {
   local state deadline existing
   : >"$log_file"
-  az container create -g "$resource_group" -n "$container" --image "$image" \
-    --os-type Linux --cpu 1 --memory 1 --restart-policy Never \
-    --vnet "$vnet" --subnet "$subnet" \
-    --secure-environment-variables "DBURL=$database_url" "JOB=$job_source" \
-    --command-line "/bin/sh -c 'echo \$JOB | base64 -d > /tmp/job.py && exec python -u /tmp/job.py $*'" \
-    -o none || {
+  az container create -g "$resource_group" --file <(container_definition "$@") -o none || {
     existing="$(az container list -g "$resource_group" --query "[?name=='$container'].name" -o tsv)" || return 1
     if [[ -z $existing ]]; then
       echo "ABORT: the container was not created" | tee "$log_file" >&2
