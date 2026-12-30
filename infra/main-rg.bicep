@@ -1052,7 +1052,8 @@ resource collectorAppDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-
 // `_process_one_llm_batch` made the Postgres overload of December 14 and 15, 2026 look
 // like model errors. Database errors come in bursts for as long as an overload lasts, so
 // they are counted over 6 hours: one alert per overload instead of one per burst. Up to 8
-// in 6 hours is normal.
+// in 6 hours is normal. The alert also resolves up to 6 hours late, and a second overload
+// in that time sends no new email.
 resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
   name: 'alert-hindsight-app-model-errors'
   location: location
@@ -1277,9 +1278,10 @@ resource llmRateLimitAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
   }
 }
 
-// HTTP 408 is left out: it follows load (up to 17 of 480 requests in 5 minutes) and is
-// retried. It caused 12 of the 13 alerts in December 2026, and no call ran out of retries.
-// A task whose retries do run out still counts in the application alert above.
+// HTTP 408 is left out: it is what Azure records when Hindsight drops a request, mostly
+// because Hindsight's own caller hung up. It caused 12 of the 13 alerts in December 2026,
+// at the times of the "Cancelled after ...: client disconnected" lines in the app log. No
+// alert covers those lines, which are logged as INFO.
 resource llmGenericErrorAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
   name: 'alert-hindsight-llm-errors'
   location: 'global'
