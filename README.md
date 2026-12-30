@@ -118,7 +118,7 @@ Routine deployments use `az deployment group create --resource-group rg-hindsigh
 
 Deployments are incremental. Removing the former Cohere account, deployment, and reranker-specific metric alerts from Bicep does **not** delete existing Azure resources. Those resources remain unused after the Jev cutover and can be retired separately; do not switch this deployment to complete mode or delete unrelated resources.
 
-Azure OpenAI metric alerts remain in place for HTTP 429 and other model errors. The general Hindsight application model-error alert covers Jev decision model errors that Hindsight reports in application logs, including exhausted HTTP 429 retries: with the decision proxy, those are requests that neither provider answered. Azure OpenAI HTTP 429 and oversized embedding inputs remain excluded from this log alert; there is no decision-model-specific Azure metric alert.
+Azure OpenAI metric alerts remain in place for HTTP 429 and other model errors, except HTTP 408, which Hindsight retries. `alert-hindsight-app-model-errors` reports two causes separately, in its `Cause` dimension. `Database calls fail` means 20 or more Postgres errors within 6 hours. `Model calls fail` means more than three model errors within 15 minutes and covers Jev decision model errors that Hindsight reports in application logs, including exhausted HTTP 429 retries: with the decision proxy, those are requests that neither provider answered. Azure OpenAI HTTP 429 and oversized embedding inputs remain excluded from this log alert; there is no decision-model-specific Azure metric alert.
 
 ## Open the Control Plane
 

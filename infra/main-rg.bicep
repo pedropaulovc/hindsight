@@ -1047,17 +1047,23 @@ resource collectorAppDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-
     ]
   }
 }
+// Two causes, told apart by the Cause dimension. A database error comes first: the
+// traceback of a failed query names the function that ran it, and names such as
+// `_process_one_llm_batch` made the Postgres overload of December 14 and 15, 2026 look
+// like model errors. Database errors come in bursts for as long as an overload lasts, so
+// they are counted over 6 hours: one alert per overload instead of one per burst. Up to 8
+// in 6 hours is normal.
 resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
   name: 'alert-hindsight-app-model-errors'
   location: location
   kind: 'LogAlert'
   properties: {
-    displayName: 'Hindsight application model errors'
-    description: 'Alerts when the Hindsight API logs an Azure OpenAI LLM or embedding error, or a Jev decision model error (including HTTP 429) that neither Stencil Cloud nor TypeSafe could answer, excluding Azure OpenAI HTTP 429 and the known oversized embedding input validation error.'
+    displayName: 'Hindsight model or database errors'
+    description: 'Alerts when, within 15 minutes, the Hindsight API logs more than three errors that are an Azure OpenAI LLM or embedding error, or a Jev decision model error (including HTTP 429) that neither Stencil Cloud nor TypeSafe could answer, excluding Azure OpenAI HTTP 429 and the known oversized embedding input validation error; or when it logs 20 or more Postgres errors within 6 hours. The Cause dimension says which.'
     severity: 2
     enabled: true
     evaluationFrequency: 'PT5M'
-    windowSize: 'PT15M'
+    windowSize: 'PT6H'
     autoMitigate: true
     scopes: [
       logAnalytics.id
@@ -1068,7 +1074,7 @@ resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
           query: format('''
 AppServiceConsoleLogs
 | where _ResourceId =~ '{0}'
-| where TimeGenerated > ago(15m)
+| where TimeGenerated > ago(6h)
 | extend payload = parse_json(ResultDescription)
 | extend
     Severity = tostring(payload.severity),
@@ -1076,10 +1082,16 @@ AppServiceConsoleLogs
     Logger = tostring(payload.logger),
     Exception = tostring(payload.exception)
 | where Severity in~ ('ERROR', 'CRITICAL')
-| where Error has_any ('embedding', 'openai', 'typesafe', 'stencil', 'systemone', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
+| extend Database = Logger == 'hindsight_api.engine.db_utils'
+    or Error has_any ('asyncpg', 'OutOfMemoryError', 'DeadlockDetectedError', 'deadlock detected', 'out of shared memory')
+    or Exception has_any ('asyncpg', 'OutOfMemoryError', 'DeadlockDetectedError', 'deadlock detected', 'out of shared memory')
+| where Database or TimeGenerated > ago(15m)
+| where Database
+    or Error has_any ('embedding', 'openai', 'typesafe', 'stencil', 'systemone', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
     or Exception has_any ('embedding', 'openai', 'typesafe', 'stencil', 'systemone', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
     or Logger has_any ('decision_model', 'decision_reranker')
-| where (Error !has '429' and (isempty(Exception) or Exception !has '429'))
+| where Database
+    or (Error !has '429' and (isempty(Exception) or Exception !has '429'))
     or Error has_any ('typesafe', 'stencil', 'systemone', 'jev', 'decision_model')
     or Exception has_any ('typesafe', 'stencil', 'systemone', 'jev', 'decision_model')
     or Logger has_any ('decision_model', 'decision_reranker')
@@ -1087,10 +1099,25 @@ AppServiceConsoleLogs
     (Error contains 'Failed to generate batch embeddings' or Exception contains 'Failed to generate batch embeddings')
     and (Error contains 'maximum input length is 8192 tokens' or Exception contains 'maximum input length is 8192 tokens')
 )
+| summarize DatabaseErrors = countif(Database), ModelErrors = countif(not(Database)) by _ResourceId
+| extend Cause = pack_array(
+    iff(ModelErrors > 3, 'Model calls fail', ''),
+    iff(DatabaseErrors >= 20, 'Database calls fail', ''))
+| mv-expand Cause to typeof(string)
+| where isnotempty(Cause)
 ''', hindsightApp.id)
           timeAggregation: 'Count'
+          dimensions: [
+            {
+              name: 'Cause'
+              operator: 'Include'
+              values: [
+                '*'
+              ]
+            }
+          ]
           operator: 'GreaterThan'
-          threshold: 3
+          threshold: 0
           resourceIdColumn: '_ResourceId'
         }
       ]
@@ -1250,11 +1277,14 @@ resource llmRateLimitAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
   }
 }
 
+// HTTP 408 is left out: it follows load (up to 17 of 480 requests in 5 minutes) and is
+// retried. It caused 12 of the 13 alerts in December 2026, and no call ran out of retries.
+// A task whose retries do run out still counts in the application alert above.
 resource llmGenericErrorAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
   name: 'alert-hindsight-llm-errors'
   location: 'global'
   properties: {
-    description: 'Alerts when an Azure OpenAI model request returns a non-success status other than HTTP 429.'
+    description: 'Alerts when an Azure OpenAI model request returns a non-success status other than HTTP 408 or 429.'
     severity: 2
     enabled: true
     scopes: [
@@ -1281,6 +1311,7 @@ resource llmGenericErrorAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
               operator: 'Exclude'
               values: [
                 '200'
+                '408'
                 '429'
               ]
             }
