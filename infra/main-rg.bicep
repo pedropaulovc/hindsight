@@ -1047,28 +1047,14 @@ resource collectorAppDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-
     ]
   }
 }
-resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
-  name: 'alert-hindsight-app-model-errors'
-  location: location
-  kind: 'LogAlert'
-  properties: {
-    displayName: 'Hindsight application model errors'
-    description: 'Alerts when the Hindsight API logs an Azure OpenAI LLM or embedding error, or a Jev decision model error (including HTTP 429) that neither Stencil Cloud nor TypeSafe could answer, excluding Azure OpenAI HTTP 429 and the known oversized embedding input validation error.'
-    severity: 2
-    enabled: true
-    evaluationFrequency: 'PT5M'
-    windowSize: 'PT15M'
-    autoMitigate: true
-    scopes: [
-      logAnalytics.id
-    ]
-    criteria: {
-      allOf: [
-        {
-          query: format('''
+// Errors in Hindsight's own log, with Database marking the ones that come from Postgres.
+// The traceback of a failed query names the function that ran it, and names such as
+// `_process_one_llm_batch` made the Postgres overload of December 14 and 15, 2026 look
+// like model errors, so the two alerts below split on Database.
+var hindsightErrorLogs = format('''
 AppServiceConsoleLogs
 | where _ResourceId =~ '{0}'
-| where TimeGenerated > ago(15m)
+| where ResultDescription has_any ('ERROR', 'CRITICAL')
 | extend payload = parse_json(ResultDescription)
 | extend
     Severity = tostring(payload.severity),
@@ -1076,6 +1062,14 @@ AppServiceConsoleLogs
     Logger = tostring(payload.logger),
     Exception = tostring(payload.exception)
 | where Severity in~ ('ERROR', 'CRITICAL')
+| extend ErrorText = strcat(Error, '\n', Exception)
+| extend Database = Logger == 'hindsight_api.engine.db_utils'
+    or Logger startswith 'hindsight_api.engine.db_utils.'
+    or ErrorText has_any ('asyncpg', 'PostgresError', 'QueryCanceledError', 'TooManyConnectionsError', 'DeadlockDetectedError', 'deadlock detected', 'out of shared memory', 'statement timeout', 'lock timeout', 'too many clients', 'connection slots', 'connection was closed in the middle', 'could not serialize access')
+''', hindsightApp.id)
+
+var hindsightModelErrorFilter = '''
+| where not(Database)
 | where Error has_any ('embedding', 'openai', 'typesafe', 'stencil', 'systemone', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
     or Exception has_any ('embedding', 'openai', 'typesafe', 'stencil', 'systemone', 'jev', 'decision_model', 'rerank', 'reranker', 'llm', 'model')
     or Logger has_any ('decision_model', 'decision_reranker')
@@ -1087,10 +1081,74 @@ AppServiceConsoleLogs
     (Error contains 'Failed to generate batch embeddings' or Exception contains 'Failed to generate batch embeddings')
     and (Error contains 'maximum input length is 8192 tokens' or Exception contains 'maximum input length is 8192 tokens')
 )
-''', hindsightApp.id)
+'''
+
+resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
+  name: 'alert-hindsight-app-model-errors'
+  location: location
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'Hindsight application model errors'
+    description: 'Alerts when, within 15 minutes, the Hindsight API logs more than three errors that are an Azure OpenAI LLM or embedding error, or a Jev decision model error (including HTTP 429) that neither Stencil Cloud nor TypeSafe could answer, excluding Azure OpenAI HTTP 429 and the known oversized embedding input validation error. Postgres errors have their own alert.'
+    severity: 2
+    enabled: true
+    evaluationFrequency: 'PT5M'
+    windowSize: 'PT15M'
+    autoMitigate: true
+    scopes: [
+      logAnalytics.id
+    ]
+    criteria: {
+      allOf: [
+        {
+          query: '${hindsightErrorLogs}${hindsightModelErrorFilter}'
           timeAggregation: 'Count'
           operator: 'GreaterThan'
           threshold: 3
+          resourceIdColumn: '_ResourceId'
+        }
+      ]
+    }
+    actions: {
+      actionGroups: [
+        rateLimitActionGroup.id
+      ]
+    }
+    skipQueryValidation: false
+  }
+  tags: {
+    application: 'hindsight'
+    managedBy: 'bicep'
+    purpose: 'error-alerting'
+  }
+}
+
+// Database errors come in bursts for as long as an overload lasts, so they are counted over
+// 6 hours: one alert per overload instead of one per burst. Up to 8 in 6 hours is normal.
+// The alert also resolves up to 6 hours late, and a second overload in that time sends no
+// new email.
+resource hindsightDatabaseErrorAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
+  name: 'alert-hindsight-database-errors'
+  location: location
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'Hindsight database errors'
+    description: 'Alerts when the Hindsight API logs 20 or more Postgres errors within 6 hours, such as timeouts, deadlocks or a full lock table.'
+    severity: 2
+    enabled: true
+    evaluationFrequency: 'PT15M'
+    windowSize: 'PT6H'
+    autoMitigate: true
+    scopes: [
+      logAnalytics.id
+    ]
+    criteria: {
+      allOf: [
+        {
+          query: '${hindsightErrorLogs}| where Database'
+          timeAggregation: 'Count'
+          operator: 'GreaterThan'
+          threshold: 19
           resourceIdColumn: '_ResourceId'
         }
       ]
@@ -1250,11 +1308,15 @@ resource llmRateLimitAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
   }
 }
 
+// HTTP 408 is left out: it is what Azure records when Hindsight drops a request, mostly
+// because Hindsight's own caller hung up. It caused 12 of the 13 alerts in December 2026,
+// at the times of the "Cancelled after ...: client disconnected" lines in the app log. No
+// alert covers those lines, which are logged as INFO.
 resource llmGenericErrorAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
   name: 'alert-hindsight-llm-errors'
   location: 'global'
   properties: {
-    description: 'Alerts when an Azure OpenAI model request returns a non-success status other than HTTP 429.'
+    description: 'Alerts when an Azure OpenAI model request returns a non-success status other than HTTP 408 or 429.'
     severity: 2
     enabled: true
     scopes: [
@@ -1281,6 +1343,7 @@ resource llmGenericErrorAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
               operator: 'Exclude'
               values: [
                 '200'
+                '408'
                 '429'
               ]
             }
