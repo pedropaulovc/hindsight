@@ -1126,27 +1126,31 @@ resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
 // Database errors come in bursts for as long as an overload lasts, so they are counted over
 // 6 hours: one alert per overload instead of one per burst. Up to 8 in 6 hours is normal.
 // The alert also resolves up to 6 hours late, and a second overload in that time sends no
-// new email.
+// new email. Failures to reach Postgres are a separate Reason, with their own count and email.
 //
 // While Postgres is down, the worker retries every second, so a restart of a few seconds
 // logs as much as an overload does: Azure's maintenance on January 2, 2027 restarted it
-// twice and logged 26 errors. Failures to reach Postgres therefore count only when they
-// show up in five 5-minute periods, which two restarts of up to 5 minutes each can't fill,
-// or when Postgres says that it crashed. Refused logins, a server that is out of
-// connections and failed queries always count. The query returns the log lines it counted.
+// twice and logged 26 errors. Failures to reach Postgres therefore count only when five
+// 5-minute periods have at least two of them, which two restarts of up to 5 minutes each
+// can't fill, or when Postgres says that it crashed: it refuses connections with "in
+// recovery mode" then, and with "starting up" after a planned restart. Refused logins, a
+// server that is out of connections and failed queries always count. The query returns the
+// log lines it counted.
 var hindsightDatabaseErrorQuery = '''
 let DatabaseErrors = materialize(
 {0}| where Database
 | extend Crashed = ErrorText has_any ('CrashShutdownError', 'crash of another server process', 'in recovery mode')
-| extend Unreachable = not(ErrorText has_any ('CrashShutdownError', 'TooManyConnectionsError', 'too many clients', 'connection slots', 'DeadlockDetectedError', 'QueryCanceledError', 'statement timeout', 'lock timeout', 'out of shared memory'))
-    and (ErrorText has_any ('CannotConnectNowError', 'the database system is', 'AdminShutdownError', 'terminating connection due to administrator command', 'ConnectionDoesNotExistError', 'connection was closed in the middle', 'connection is closed', 'ConnectionRefusedError', 'Connection refused', 'Connect call failed', 'ConnectionResetError', 'Connection reset by peer', 'BrokenPipeError')
-        or (ErrorText has 'connect_utils' and ErrorText has_any ('TimeoutError', 'OSError', 'gaierror')))
+| extend Unreachable = not(ErrorText has_any ('CrashShutdownError', 'TooManyConnectionsError', 'too many clients', 'connection slots', 'DeadlockDetectedError', 'deadlock detected', 'QueryCanceledError', 'statement timeout', 'lock timeout', 'out of shared memory', 'could not serialize access'))
+    and (ErrorText has_any ('CannotConnectNowError', 'the database system is', 'AdminShutdownError', 'terminating connection due to administrator command', 'ConnectionDoesNotExistError', 'connection was closed in the middle', 'connection is closed', 'ConnectionRefusedError', 'Connection refused', 'Connect call failed', 'ConnectionResetError', 'Connection reset by peer', 'ConnectionAbortedError', 'BrokenPipeError')
+        or (ErrorText has 'connect_utils' and ErrorText has_any ('TimeoutError', 'OSError', 'gaierror', 'SSLEOFError', 'SSLZeroReturnError')))
+| project-away payload, ErrorText
 );
 let CountUnreachable = toscalar(DatabaseErrors
 | summarize Failures = countif(Unreachable), Crashes = countif(Crashed) by Period = bin(TimeGenerated, 5m)
-| summarize countif(Failures > 0) >= 5 or sum(Crashes) > 0);
+| summarize countif(Failures >= 2) >= 5 or sum(Crashes) > 0);
 DatabaseErrors
 | where not(Unreachable) or CountUnreachable
+| extend Reason = iff(Unreachable, 'Hindsight cannot reach Postgres', 'Queries or logins fail')
 '''
 
 resource hindsightDatabaseErrorAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
@@ -1155,7 +1159,7 @@ resource hindsightDatabaseErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
   kind: 'LogAlert'
   properties: {
     displayName: 'Hindsight database errors'
-    description: 'Alerts when the Hindsight API logs 20 or more Postgres errors within 6 hours, such as timeouts, deadlocks or a full lock table, or failures to reach it. Those count only if they appear in at least five 5-minute periods or Postgres crashed, so short restarts stay quiet.'
+    description: 'Alerts when, within 6 hours, the Hindsight API logs 20 or more Postgres errors such as timeouts, deadlocks or a full lock table, or 20 or more failures to reach Postgres. Those failures count only if at least five 5-minute periods have them or Postgres crashed, so short restarts stay quiet. The Reason dimension says which.'
     severity: 2
     enabled: true
     evaluationFrequency: 'PT15M'
@@ -1169,6 +1173,15 @@ resource hindsightDatabaseErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
         {
           query: format(hindsightDatabaseErrorQuery, hindsightErrorLogs)
           timeAggregation: 'Count'
+          dimensions: [
+            {
+              name: 'Reason'
+              operator: 'Include'
+              values: [
+                '*'
+              ]
+            }
+          ]
           operator: 'GreaterThan'
           threshold: 19
           resourceIdColumn: '_ResourceId'
