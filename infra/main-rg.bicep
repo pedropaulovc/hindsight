@@ -1130,16 +1130,23 @@ resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
 //
 // While Postgres is down, the worker retries every second, so a restart of a few seconds
 // logs as much as an overload does: Azure's maintenance on January 2, 2027 restarted it
-// twice and logged 26 errors. Failures to reach Postgres are therefore judged by how long
-// they last: they have to show up in five 5-minute periods, which two restarts of up to 5
-// minutes each can't fill. A server that is out of connections is overloaded, not down.
-var hindsightDatabaseErrorFilter = '''
-| where Database
-| extend Unreachable = ErrorText has_any ('connect_utils', 'CannotConnectNowError', 'ConnectionRefusedError', 'Connection refused', 'ConnectionDoesNotExistError', 'connection was closed in the middle', 'connection is closed', 'AdminShutdownError', 'CrashShutdownError')
-    and not(ErrorText has_any ('TooManyConnectionsError', 'too many clients', 'connection slots'))
-| summarize Errors = countif(not(Unreachable)), Failures = countif(Unreachable) by _ResourceId, Period = bin(TimeGenerated, 5m)
-| summarize Errors = sum(Errors), DownPeriods = countif(Failures > 0) by _ResourceId
-| where Errors >= 20 or DownPeriods >= 5
+// twice and logged 26 errors. Failures to reach Postgres therefore count only when they
+// show up in five 5-minute periods, which two restarts of up to 5 minutes each can't fill,
+// or when Postgres says that it crashed. Refused logins, a server that is out of
+// connections and failed queries always count. The query returns the log lines it counted.
+var hindsightDatabaseErrorQuery = '''
+let DatabaseErrors = materialize(
+{0}| where Database
+| extend Crashed = ErrorText has_any ('CrashShutdownError', 'crash of another server process', 'in recovery mode')
+| extend Unreachable = not(ErrorText has_any ('CrashShutdownError', 'TooManyConnectionsError', 'too many clients', 'connection slots', 'DeadlockDetectedError', 'QueryCanceledError', 'statement timeout', 'lock timeout', 'out of shared memory'))
+    and (ErrorText has_any ('CannotConnectNowError', 'the database system is', 'AdminShutdownError', 'terminating connection due to administrator command', 'ConnectionDoesNotExistError', 'connection was closed in the middle', 'connection is closed', 'ConnectionRefusedError', 'Connection refused', 'Connect call failed', 'ConnectionResetError', 'Connection reset by peer', 'BrokenPipeError')
+        or (ErrorText has 'connect_utils' and ErrorText has_any ('TimeoutError', 'OSError', 'gaierror')))
+);
+let CountUnreachable = toscalar(DatabaseErrors
+| summarize Failures = countif(Unreachable), Crashes = countif(Crashed) by Period = bin(TimeGenerated, 5m)
+| summarize countif(Failures > 0) >= 5 or sum(Crashes) > 0);
+DatabaseErrors
+| where not(Unreachable) or CountUnreachable
 '''
 
 resource hindsightDatabaseErrorAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
@@ -1148,7 +1155,7 @@ resource hindsightDatabaseErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
   kind: 'LogAlert'
   properties: {
     displayName: 'Hindsight database errors'
-    description: 'Alerts when the Hindsight API logs 20 or more Postgres errors within 6 hours, such as timeouts, deadlocks or a full lock table, or fails to reach Postgres in at least five 5-minute periods of those 6 hours. Shorter restarts stay quiet.'
+    description: 'Alerts when the Hindsight API logs 20 or more Postgres errors within 6 hours, such as timeouts, deadlocks or a full lock table, or failures to reach it. Those count only if they appear in at least five 5-minute periods or Postgres crashed, so short restarts stay quiet.'
     severity: 2
     enabled: true
     evaluationFrequency: 'PT15M'
@@ -1160,10 +1167,10 @@ resource hindsightDatabaseErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
     criteria: {
       allOf: [
         {
-          query: '${hindsightErrorLogs}${hindsightDatabaseErrorFilter}'
+          query: format(hindsightDatabaseErrorQuery, hindsightErrorLogs)
           timeAggregation: 'Count'
           operator: 'GreaterThan'
-          threshold: 0
+          threshold: 19
           resourceIdColumn: '_ResourceId'
         }
       ]
