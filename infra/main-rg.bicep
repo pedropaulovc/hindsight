@@ -1127,13 +1127,28 @@ resource hindsightAppModelErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
 // 6 hours: one alert per overload instead of one per burst. Up to 8 in 6 hours is normal.
 // The alert also resolves up to 6 hours late, and a second overload in that time sends no
 // new email.
+//
+// While Postgres is down, the worker retries every second, so a restart of a few seconds
+// logs as much as an overload does: Azure's maintenance on January 2, 2027 restarted it
+// twice and logged 26 errors. Failures to reach Postgres are therefore judged by how long
+// they last: they have to show up in five 5-minute periods, which two restarts of up to 5
+// minutes each can't fill. A server that is out of connections is overloaded, not down.
+var hindsightDatabaseErrorFilter = '''
+| where Database
+| extend Unreachable = ErrorText has_any ('connect_utils', 'CannotConnectNowError', 'ConnectionRefusedError', 'Connection refused', 'ConnectionDoesNotExistError', 'connection was closed in the middle', 'connection is closed', 'AdminShutdownError', 'CrashShutdownError')
+    and not(ErrorText has_any ('TooManyConnectionsError', 'too many clients', 'connection slots'))
+| summarize Errors = countif(not(Unreachable)), Failures = countif(Unreachable) by _ResourceId, Period = bin(TimeGenerated, 5m)
+| summarize Errors = sum(Errors), DownPeriods = countif(Failures > 0) by _ResourceId
+| where Errors >= 20 or DownPeriods >= 5
+'''
+
 resource hindsightDatabaseErrorAlert 'Microsoft.Insights/scheduledQueryRules@2021-08-01' = {
   name: 'alert-hindsight-database-errors'
   location: location
   kind: 'LogAlert'
   properties: {
     displayName: 'Hindsight database errors'
-    description: 'Alerts when the Hindsight API logs 20 or more Postgres errors within 6 hours, such as timeouts, deadlocks or a full lock table.'
+    description: 'Alerts when the Hindsight API logs 20 or more Postgres errors within 6 hours, such as timeouts, deadlocks or a full lock table, or fails to reach Postgres in at least five 5-minute periods of those 6 hours. Shorter restarts stay quiet.'
     severity: 2
     enabled: true
     evaluationFrequency: 'PT15M'
@@ -1145,10 +1160,10 @@ resource hindsightDatabaseErrorAlert 'Microsoft.Insights/scheduledQueryRules@202
     criteria: {
       allOf: [
         {
-          query: '${hindsightErrorLogs}| where Database'
+          query: '${hindsightErrorLogs}${hindsightDatabaseErrorFilter}'
           timeAggregation: 'Count'
           operator: 'GreaterThan'
-          threshold: 19
+          threshold: 0
           resourceIdColumn: '_ResourceId'
         }
       ]
